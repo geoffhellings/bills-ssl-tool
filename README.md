@@ -19,7 +19,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 - Makes calendar reminders (`.ics`) for renewal and expiry dates
 - Shows every extension in a certificate or CSR, and the raw ASN.1 structure
 - Compares a renewal with the certificate it replaces
-- Shows the matching OpenSSL commands
+- Shows the matching OpenSSL commands, for Bash or Windows PowerShell
 - Prints a report
 
 ## Limits

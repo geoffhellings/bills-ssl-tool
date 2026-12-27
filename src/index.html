@@ -1776,6 +1776,9 @@
     align-items: center;
   }
 
+  .cli-block-head { gap: 8px; }
+  .cli-head-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+
   .cli-block-copy {
     background: transparent;
     border: 1px solid rgba(255, 255, 255, 0.2);
@@ -3343,10 +3346,14 @@
         </div>
       </div>
       <div class="tool-desc">
-        Every action this tool performs has an equivalent <a href="https://www.openssl.org/" target="_blank" rel="noopener" class="ext-link">OpenSSL</a> command. Use these to verify results independently, automate operations across many certs, or build reproducible audit trails. Filenames are automatically substituted with your uploaded file names where available. Commands are written for Bash (macOS, Linux, WSL). Several do not work in PowerShell or Command Prompt.
+        Every action this tool performs has an equivalent <a href="https://www.openssl.org/" target="_blank" rel="noopener" class="ext-link">OpenSSL</a> command. Use these to verify results independently, automate operations across many certs, or build reproducible audit trails. Filenames are automatically substituted with your uploaded file names where available. On Windows, run them in PowerShell, not Command Prompt.
       </div>
 
       <div class="cli-search-row">
+        <select id="cli-shell" class="tool-input" aria-label="Show commands for" style="flex: 0 1 260px; width: auto;">
+          <option value="bash">Bash (macOS, Linux, WSL)</option>
+          <option value="powershell">Windows PowerShell</option>
+        </select>
         <input type="text" id="cli-search" aria-label="Search commands" class="tool-input cli-search-input" placeholder="Search commands — try 'pfx', 'convert', 'verify', 'fingerprint'…" autocomplete="off">
         <button class="cli-download-btn" id="cli-download-md">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -4759,6 +4766,40 @@ const CLI_COMMANDS = {
 };
 
 // Highlight common OpenSSL command parts
+// PowerShell versions of the commands that need more than a different line ending.
+// Windows PowerShell 5.1 changes binary data in a pipe and writes UTF-16 with ">", so these avoid both.
+const WINDOWS_COMMANDS = {
+  signCsr: () => {
+    const ca = cliFilename('cert', 'ca-cert.pem'), key = cliFilename('key', 'ca-key.pem');
+    return `# Put the names you approve in the subjectAltName line\n'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature', 'extendedKeyUsage=serverAuth', 'subjectAltName=DNS:example.com' | Set-Content -Encoding ascii server.ext\nopenssl x509 -req -in request.csr -CA ${ca} -CAkey ${key} \`\n  -CAcreateserial -days 365 -sha256 -extfile server.ext -out signed.crt`;
+  },
+  matchKey: () => {
+    const c = cliFilename('cert', 'cert.pem'), k = cliFilename('key', 'key.pem');
+    return `# Prints True when the key belongs to the certificate\n$certKey = openssl x509 -in ${c} -noout -pubkey\n$fileKey = openssl pkey -in ${k} -pubout\n[bool]$certKey -and ("$certKey" -ceq "$fileKey")`;
+  },
+  liveServer: () => `# Look for: Verify return code: 0 (ok)\n'Q' | openssl s_client -connect example.com:443 -servername example.com \`\n  -verify_hostname example.com -verify_return_error -showcerts`,
+  liveServerSave: () => `# Grab the leaf cert from a live server\n'Q' | openssl s_client -connect example.com:443 -servername example.com 2>$null |\n  openssl x509 -outform PEM -out server.pem`,
+  showSan: () => `openssl x509 -in ${cliFilename('cert', 'cert.pem')} -noout -ext subjectAltName`,
+  exportPubkey: () => `openssl x509 -in ${cliFilename('cert', 'cert.pem')} -pubkey -noout | Set-Content -Encoding ascii pubkey.pem`,
+  pinHash: () => `# SHA-256 of SubjectPublicKeyInfo — for app or library pinning\nopenssl x509 -in ${cliFilename('cert', 'cert.pem')} -pubkey -noout | openssl pkey -pubin -outform DER -out pubkey.der\nopenssl dgst -sha256 -binary -out pin.bin pubkey.der\nopenssl base64 -in pin.bin`,
+};
+let cliShell = /^win/i.test(navigator.userAgentData?.platform || navigator.platform || '') ? 'powershell' : 'bash';
+try { const saved = localStorage.getItem('billsCipherShell'); if (saved === 'bash' || saved === 'powershell') cliShell = saved; } catch (e) {}
+function cliCommand(key) {
+  if (cliShell === 'bash') return CLI_COMMANDS[key]();
+  return WINDOWS_COMMANDS[key] ? WINDOWS_COMMANDS[key]() : CLI_COMMANDS[key]().replace(/ \\\n/g, ' `\n');
+}
+function shellSwitch() { return `<button type="button" class="cli-block-copy" data-cli-shell>${shellSwitchText()}</button>`; }
+function shellSwitchText() { return cliShell === 'bash' ? 'Use PowerShell' : 'Use Bash'; }
+// Changes every command on the page, and leaves open blocks open
+function setCliShell(shell) {
+  cliShell = shell;
+  try { localStorage.setItem('billsCipherShell', shell); } catch (e) {}
+  $('cli-shell').value = shell;
+  document.querySelectorAll('[data-cli-shell]').forEach(b => { b.textContent = shellSwitchText(); });
+  document.querySelectorAll('[data-cli-key]').forEach(el => { el.innerHTML = highlightCli(cliCommand(el.dataset.cliKey)); });
+}
+
 function highlightCli(cmd) {
   return escapeHtml(cmd)
     .replace(/^(#.*)$/gm, '<span class="comment">$1</span>')
@@ -4770,7 +4811,7 @@ function highlightCli(cmd) {
 let _cliBlockCounter = 0;
 function cliChip(commandKey, label = 'Show CLI') {
   if (!CLI_COMMANDS[commandKey]) return '';
-  const cmd = CLI_COMMANDS[commandKey]();
+  const cmd = cliCommand(commandKey);
   const id = `cli-${++_cliBlockCounter}`;
   return `
     <button type="button" class="cli-chip" data-cli-toggle="${id}" aria-expanded="false" aria-controls="${id}">
@@ -4780,9 +4821,9 @@ function cliChip(commandKey, label = 'Show CLI') {
     <div class="cli-block" id="${id}">
       <div class="cli-block-head">
         <span>$ openssl · equivalent CLI command</span>
-        <button class="cli-block-copy" data-cli-copy="${id}-cmd">Copy</button>
+        <span class="cli-head-actions">${shellSwitch()}<button class="cli-block-copy" data-cli-copy="${id}-cmd">Copy</button></span>
       </div>
-      <pre class="cli-block-body" id="${id}-cmd">${highlightCli(cmd)}</pre>
+      <pre class="cli-block-body" id="${id}-cmd" data-cli-key="${commandKey}">${highlightCli(cmd)}</pre>
     </div>
   `;
 }
@@ -4794,6 +4835,10 @@ document.addEventListener('click', (e) => {
     const id = toggle.getAttribute('data-cli-toggle');
     const block = document.getElementById(id);
     if (block) toggle.setAttribute('aria-expanded', block.classList.toggle('show'));
+    return;
+  }
+  if (e.target.closest('[data-cli-shell]')) {
+    setCliShell(cliShell === 'bash' ? 'powershell' : 'bash');
     return;
   }
   const copy = e.target.closest('[data-cli-copy]');
@@ -5162,7 +5207,7 @@ function setToolCliChip(chipId, blockId, key, label) {
   const chipEl = document.getElementById(chipId);
   const blockEl = document.getElementById(blockId);
   if (!chipEl || !blockEl) return;
-  const cmd = CLI_COMMANDS[key]();
+  const cmd = cliCommand(key);
   const innerId = `tcli-${chipId}`;
   chipEl.innerHTML = `<button type="button" class="cli-chip" data-cli-toggle="${innerId}" aria-expanded="false" aria-controls="${innerId}">
     <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -5171,9 +5216,9 @@ function setToolCliChip(chipId, blockId, key, label) {
   blockEl.innerHTML = `<div class="cli-block" id="${innerId}" style="margin-top: 10px;">
     <div class="cli-block-head">
       <span>$ openssl · ${label}</span>
-      <button class="cli-block-copy" data-cli-copy="${innerId}-cmd">Copy</button>
+      <span class="cli-head-actions">${shellSwitch()}<button class="cli-block-copy" data-cli-copy="${innerId}-cmd">Copy</button></span>
     </div>
-    <pre class="cli-block-body" id="${innerId}-cmd">${highlightCli(cmd)}</pre>
+    <pre class="cli-block-body" id="${innerId}-cmd" data-cli-key="${key}">${highlightCli(cmd)}</pre>
   </div>`;
 }
 function initToolCliChips() {
@@ -5244,7 +5289,7 @@ function renderCliReference(filter = '') {
   for (const section of CLI_REF_CATALOG) {
     const matchedItems = section.items.filter(item => {
       if (!term) return true;
-      const cmd = CLI_COMMANDS[item.key] ? CLI_COMMANDS[item.key]() : '';
+      const cmd = CLI_COMMANDS[item.key] ? cliCommand(item.key) : '';
       return item.name.toLowerCase().includes(term)
           || item.desc.toLowerCase().includes(term)
           || cmd.toLowerCase().includes(term)
@@ -5254,7 +5299,7 @@ function renderCliReference(filter = '') {
     totalMatches += matchedItems.length;
     html += `<h4 class="cli-section-title">${section.section}</h4>`;
     for (const item of matchedItems) {
-      const cmd = CLI_COMMANDS[item.key]();
+      const cmd = cliCommand(item.key);
       const id = `clir-${item.key}`;
       html += `
         <div class="cli-entry">
@@ -5264,7 +5309,7 @@ function renderCliReference(filter = '') {
           </div>
           <div class="cli-entry-desc">${item.desc}</div>
           <div class="cli-block show" style="margin-top: 0;">
-            <div class="cli-block-body" id="${id}-cmd">${highlightCli(cmd)}</div>
+            <div class="cli-block-body" id="${id}-cmd" data-cli-key="${item.key}">${highlightCli(cmd)}</div>
           </div>
         </div>
       `;
@@ -5292,20 +5337,25 @@ document.querySelectorAll('.tool-tab').forEach(tab => {
 });
 
 renderCliReference(); // initial population
+$('cli-shell').value = cliShell;
+$('cli-shell').addEventListener('change', e => {
+  setCliShell(e.target.value);
+  renderCliReference($('cli-search').value); // the search also looks inside the commands
+});
 
 // Download markdown cheat-sheet
 document.getElementById('cli-download-md').addEventListener('click', () => {
   let md = `# OpenSSL CLI Cheat-Sheet\n\n`;
   md += `> Generated by Bill's Cipher · ${new Date().toISOString().slice(0, 10)}\n\n`;
-  md += `Every operation Bill's Cipher performs has an equivalent OpenSSL command. Filenames marked \`cert.pem\`, \`key.pem\`, etc. should be replaced with your actual filenames.\n\n`;
+  md += `Every operation Bill's Cipher performs has an equivalent OpenSSL command. Filenames marked \`cert.pem\`, \`key.pem\`, etc. should be replaced with your actual filenames. Commands are written for ${cliShell === 'bash' ? 'Bash (macOS, Linux, WSL)' : 'Windows PowerShell'}.\n\n`;
   md += `---\n\n`;
   for (const section of CLI_REF_CATALOG) {
     md += `## ${section.section}\n\n`;
     for (const item of section.items) {
       md += `### ${item.name}\n\n`;
       md += `${item.desc}\n\n`;
-      md += '```bash\n';
-      md += CLI_COMMANDS[item.key]() + '\n';
+      md += `\`\`\`${cliShell}\n`;
+      md += cliCommand(item.key) + '\n';
       md += '```\n\n';
     }
   }
@@ -6659,7 +6709,7 @@ function updateFormatCliHint() {
   }
 
   // Render a CLI block inline (always shown for clarity here)
-  const cmd = CLI_COMMANDS[key]();
+  const cmd = cliCommand(key);
   const id = `fmtcli-${Date.now()}`;
   hint.innerHTML = `
     <div style="margin-top: 16px;">
@@ -6667,9 +6717,9 @@ function updateFormatCliHint() {
       <div class="cli-block show">
         <div class="cli-block-head">
           <span>$ openssl</span>
-          <button class="cli-block-copy" data-cli-copy="${id}-cmd">Copy</button>
+          <span class="cli-head-actions">${shellSwitch()}<button class="cli-block-copy" data-cli-copy="${id}-cmd">Copy</button></span>
         </div>
-        <pre class="cli-block-body" id="${id}-cmd">${highlightCli(cmd)}</pre>
+        <pre class="cli-block-body" id="${id}-cmd" data-cli-key="${key}">${highlightCli(cmd)}</pre>
       </div>
     </div>
   `;
