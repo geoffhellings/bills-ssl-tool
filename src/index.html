@@ -588,6 +588,7 @@
     color: var(--ink-dim);
   }
 
+  .key-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-dim); }
   .panel-num .n {
     color: var(--accent);
     font-weight: 600;
@@ -1435,6 +1436,7 @@
   .form-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
     gap: 14px;
   }
 
@@ -3060,12 +3062,15 @@
           <input type="email" id="csr-email" class="tool-input" placeholder="admin@example.com">
         </div>
         <div class="field">
-          <label for="csr-keysize">Key Size</label>
-          <select id="csr-keysize" class="tool-input">
+          <label for="csr-keysize">Key Type</label>
+          <select id="csr-keysize" class="tool-input" aria-describedby="csr-key-note">
             <option value="2048">RSA 2048-bit (standard)</option>
             <option value="3072">RSA 3072-bit (stronger)</option>
             <option value="4096">RSA 4096-bit (strongest, slower)</option>
+            <option value="P-256">ECDSA P-256 (small and fast)</option>
+            <option value="P-384">ECDSA P-384</option>
           </select>
+          <p class="key-note" id="csr-key-note">None of these is quantum-safe.</p>
         </div>
         <div class="field field-wide">
           <label for="csr-sans">Subject Alternative Names (SAN) — one per line</label>
@@ -3107,12 +3112,15 @@
           <input type="number" id="ss-days" class="tool-input" value="365" min="1" max="3650">
         </div>
         <div class="field">
-          <label for="ss-keysize">Key Size</label>
-          <select id="ss-keysize" class="tool-input">
+          <label for="ss-keysize">Key Type</label>
+          <select id="ss-keysize" class="tool-input" aria-describedby="ss-key-note">
             <option value="2048">RSA 2048-bit</option>
             <option value="3072">RSA 3072-bit</option>
             <option value="4096">RSA 4096-bit</option>
+            <option value="P-256">ECDSA P-256</option>
+            <option value="P-384">ECDSA P-384</option>
           </select>
+          <p class="key-note" id="ss-key-note">None of these is quantum-safe. Prefer a short validity, and plan to replace long-lived CAs.</p>
         </div>
         <div class="field">
           <label for="ss-type">Type</label>
@@ -3274,6 +3282,313 @@ function downloadFile(filename, data, mime = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// ============= ELLIPTIC-CURVE SUPPORT =============
+// node-forge handles only RSA. This adds NIST curves (ECDSA) and Ed25519.
+// Keys are { curve, q, d }: q is the public point and d the private value, as byte strings.
+// The arithmetic below only checks signatures and derives public keys on this computer;
+// creating keys and signing use the browser's own Web Crypto.
+const EC_CURVES = {
+  'P-256': {
+    oid: '1.2.840.10045.3.1.7', size: 32, hash: 'sha256',
+    p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn,
+    b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+    n: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+    g: [0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
+        0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n]
+  },
+  'P-384': {
+    oid: '1.3.132.0.34', size: 48, hash: 'sha384',
+    p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn,
+    b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+    n: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n,
+    g: [0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7n,
+        0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5fn]
+  },
+  'P-521': {
+    oid: '1.3.132.0.35', size: 66, hash: 'sha512',
+    p: (1n << 521n) - 1n,
+    b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n,
+    n: 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409n,
+    g: [0x00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66n,
+        0x011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650n]
+  }
+};
+const EC_KEY_OID = '1.2.840.10045.2.1', ED25519_OID = '1.3.101.112';
+const ECDSA_HASH = {
+  '1.2.840.10045.4.1': 'sha1', '1.2.840.10045.4.3.2': 'sha256',
+  '1.2.840.10045.4.3.3': 'sha384', '1.2.840.10045.4.3.4': 'sha512'
+};
+for (const [oid, name] of Object.entries({
+  '1.2.840.10045.4.1': 'ecdsa-with-SHA1', '1.2.840.10045.4.3.1': 'ecdsa-with-SHA224',
+  '1.2.840.10045.4.3.2': 'ecdsa-with-SHA256', '1.2.840.10045.4.3.3': 'ecdsa-with-SHA384',
+  '1.2.840.10045.4.3.4': 'ecdsa-with-SHA512', [ED25519_OID]: 'Ed25519', '1.3.101.113': 'Ed448'
+})) { forge.pki.oids[oid] = name; forge.pki.oids[name] = oid; }
+
+// Post-quantum signature algorithms: named, but not read or checked
+const PQ_NAMES = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87',
+  ...['SHA2', 'SHAKE'].flatMap(h => ['128s', '128f', '192s', '192f', '256s', '256f'].map(s => `SLH-DSA-${h}-${s}`))];
+const PQ_OIDS = Object.fromEntries(PQ_NAMES.map((name, i) => [`2.16.840.1.101.3.4.3.${17 + i}`, name]));
+for (const [oid, name] of Object.entries(PQ_OIDS)) { forge.pki.oids[oid] = name; forge.pki.oids[name] = oid; }
+
+class KeyTypeError extends Error {}
+function unsupportedKey(oidNode) {
+  const pq = oidNode?.type === forge.asn1.Type.OID && PQ_OIDS[forge.asn1.derToOid(oidNode.value)];
+  return new KeyTypeError(pq
+    ? `It uses a post-quantum key (${pq}), which this tool recognises but does not support yet. The file itself may be fine.`
+    : 'It uses a key type this tool does not support (Ed448, DSA or an RSA-PSS key).');
+}
+
+const toInt = bytes => BigInt('0x' + (forge.util.bytesToHex(bytes) || '0'));
+const toArray = bytes => Uint8Array.from(bytes, c => c.charCodeAt(0));
+const fromInt = (v, size) => forge.util.hexToBytes(v.toString(16).padStart(size * 2, '0'));
+const mod = (a, m) => { const r = a % m; return r < 0n ? r + m : r; };
+function modInverse(a, m) {
+  let [r0, r1, s0, s1] = [mod(a, m), m, 1n, 0n];
+  while (r1) { const q = r0 / r1; [r0, r1, s0, s1] = [r1, r0 - q * r1, s1, s0 - q * s1]; }
+  if (r0 !== 1n) throw new Error('no inverse');
+  return mod(s0, m);
+}
+function modPow(a, e, m) {
+  let r = 1n;
+  for (a = mod(a, m); e; e >>= 1n) { if (e & 1n) r = r * a % m; a = a * a % m; }
+  return r;
+}
+
+// Points are [X, Y, Z] in Jacobian coordinates; Z = 0 is the point at infinity
+function ecDouble([X, Y, Z], p) {
+  if (!Z || !Y) return [1n, 1n, 0n];
+  const zz = Z * Z % p, yy = Y * Y % p, s = 4n * X * yy % p, m = 3n * (X - zz) * (X + zz) % p;
+  const x = mod(m * m - 2n * s, p);
+  return [x, mod(m * (s - x) - 8n * yy * yy, p), mod(2n * Y * Z, p)];
+}
+function ecAdd(a, b, p) {
+  if (!a[2]) return b;
+  if (!b[2]) return a;
+  const za = a[2] * a[2] % p, zb = b[2] * b[2] % p;
+  const u = a[0] * zb % p, s = a[1] * zb * b[2] % p;
+  const h = mod(b[0] * za - u, p), r = mod(b[1] * za * a[2] - s, p);
+  if (!h) return r ? [1n, 1n, 0n] : ecDouble(a, p);
+  const hh = h * h % p, hhh = h * hh % p, v = u * hh % p;
+  const x = mod(r * r - hhh - 2n * v, p);
+  return [x, mod(r * (v - x) - s * hhh, p), h * a[2] * b[2] % p];
+}
+// k1·P1 + k2·P2 in one pass, as affine coordinates
+function ecSum(k1, p1, k2, p2, p) {
+  const a = [...p1, 1n], b = [...p2, 1n], table = [null, a, b, ecAdd(a, b, p)];
+  let r = [1n, 1n, 0n];
+  for (let i = BigInt(Math.max(k1.toString(2).length, k2.toString(2).length)) - 1n; i >= 0n; i--) {
+    r = ecDouble(r, p);
+    const pick = Number((k1 >> i & 1n) | (k2 >> i & 1n) << 1n);
+    if (pick) r = ecAdd(r, table[pick], p);
+  }
+  if (!r[2]) return null;
+  const zi = modInverse(r[2], p), zz = zi * zi % p;
+  return [r[0] * zz % p, r[1] * zz * zi % p];
+}
+function ecPoint(curve, q) {
+  const { p, b, size } = EC_CURVES[curve], tag = q.charCodeAt(0);
+  const x = toInt(q.slice(1, 1 + size)), rhs = mod(x * x * x - 3n * x + b, p);
+  let y;
+  if (tag === 4 && q.length === 1 + 2 * size) y = toInt(q.slice(1 + size));
+  else if ((tag === 2 || tag === 3) && q.length === 1 + size) {
+    y = modPow(rhs, (p + 1n) / 4n, p);
+    if ((y & 1n) !== BigInt(tag & 1)) y = p - y;
+  } else throw new Error('damaged public key');
+  if (x >= p || y >= p || y * y % p !== rhs) throw new Error('damaged public key: the point is not on its curve');
+  return [x, y];
+}
+const ecBytes = (curve, [x, y]) => '\x04' + fromInt(x, EC_CURVES[curve].size) + fromInt(y, EC_CURVES[curve].size);
+
+function digest(hash, bytes) {
+  const md = forge.md[hash].create();
+  md.update(bytes);
+  return md.digest().getBytes();
+}
+function ecdsaVerify(key, hash, bytes, sig) {
+  const { p, n, g } = EC_CURVES[key.curve];
+  const seq = forge.asn1.fromDer(sig), T = forge.asn1.Type;
+  if (seq.type !== T.SEQUENCE || seq.value.length !== 2 || seq.value.some(v => v.type !== T.INTEGER)) return false;
+  const [r, s] = seq.value.map(v => v.value.charCodeAt(0) & 0x80 ? 0n : toInt(v.value));
+  if (r <= 0n || r >= n || s <= 0n || s >= n) return false;
+  const h = digest(hash, bytes), extra = h.length * 8 - n.toString(2).length;
+  const e = extra > 0 ? toInt(h) >> BigInt(extra) : toInt(h);
+  const w = modInverse(s, n);
+  const point = ecSum(e * w % n, g, r * w % n, ecPoint(key.curve, key.q), p);
+  return !!point && point[0] % n === r;
+}
+
+// ---- ASN.1 helpers ----
+const A = forge.asn1, AT = A.Type;
+const der = (type, value, constructed = Array.isArray(value)) => A.create(A.Class.UNIVERSAL, type, constructed, value);
+const derOid = oid => der(AT.OID, A.oidToDer(oid).getBytes());
+const derTag = (tag, value) => A.create(A.Class.CONTEXT_SPECIFIC, tag, true, value);
+const isOid = (node, oid) => node?.type === AT.OID && A.derToOid(node.value) === oid;
+// forge tries to look inside bit strings; this returns their own bytes
+function bitString(node) {
+  const v = node.bitStringContents ?? node.value;
+  if (node.type !== AT.BITSTRING || typeof v !== 'string' || v.charCodeAt(0) !== 0) throw new Error('damaged bit string');
+  return v.slice(1);
+}
+function curveOf(node) {
+  const hit = Object.keys(EC_CURVES).find(c => isOid(node, EC_CURVES[c].oid));
+  if (!hit) throw new KeyTypeError('It uses an elliptic curve this tool does not support. Supported: P-256, P-384, P-521 and Ed25519.');
+  return hit;
+}
+
+// Public key, or null when it is RSA and forge should read it
+function readPublicKey(spki) {
+  const alg = spki.value[0].value;
+  if (isOid(alg[0], EC_KEY_OID)) {
+    const curve = curveOf(alg[1]);
+    return { curve, q: ecBytes(curve, ecPoint(curve, bitString(spki.value[1]))) };
+  }
+  if (isOid(alg[0], ED25519_OID)) {
+    const q = bitString(spki.value[1]);
+    if (q.length !== 32) throw new Error('damaged public key');
+    return { curve: 'Ed25519', q };
+  }
+  if (!isOid(alg[0], forge.pki.oids.rsaEncryption)) throw unsupportedKey(alg[0]);
+  return null;
+}
+function publicKeyInfo(key) {
+  const curve = EC_CURVES[key.curve];
+  return der(AT.SEQUENCE, [
+    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(ED25519_OID)]),
+    der(AT.BITSTRING, '\0' + key.q)
+  ]);
+}
+
+function makeEcKey(curve, d) {
+  if (curve === 'Ed25519') {
+    if (d.length !== 32) throw new Error('damaged private key');
+    const { publicKey } = forge.pki.ed25519.generateKeyPair({ seed: toArray(d) });
+    return { curve, d, q: String.fromCharCode(...publicKey) };
+  }
+  const { p, n, g, size } = EC_CURVES[curve], v = toInt(d);
+  if (v <= 0n || v >= n) throw new Error('damaged private key');
+  return { curve, d: fromInt(v, size), q: ecBytes(curve, ecSum(v, g, 0n, g, p)) };
+}
+// PKCS#8 or SEC 1 private key, or null when it is not an elliptic-curve key
+function readEcPrivateKey(asn1) {
+  const v = asn1.value;
+  if (!Array.isArray(v) || v.length < 2) return null;
+  let inner = asn1, curve = null;
+  if (Array.isArray(v[1].value)) {
+    const alg = v[1].value;
+    if (isOid(alg[0], ED25519_OID)) return makeEcKey('Ed25519', A.fromDer(v[2].value).value);
+    if (!isOid(alg[0], EC_KEY_OID)) {
+      if (!isOid(alg[0], forge.pki.oids.rsaEncryption)) throw unsupportedKey(alg[0]);
+      return null;
+    }
+    curve = curveOf(alg[1]);
+    inner = A.fromDer(v[2].value);
+  }
+  const f = inner.value;
+  if (f[0].value !== '\x01' || f[1]?.type !== AT.OCTETSTRING) return null;
+  const part = tag => f.find(x => x.tagClass === A.Class.CONTEXT_SPECIFIC && x.type === tag)?.value[0];
+  if (!curve) curve = curveOf(part(0));
+  const key = makeEcKey(curve, f[1].value);
+  if (part(1) && ecBytes(curve, ecPoint(curve, bitString(part(1)))) !== key.q) throw new Error('its public and private parts do not match');
+  return key;
+}
+function ecPrivateKeyInfo(key) {
+  const curve = EC_CURVES[key.curve];
+  const inner = curve
+    ? der(AT.SEQUENCE, [der(AT.INTEGER, '\x01'), der(AT.OCTETSTRING, key.d), derTag(1, [der(AT.BITSTRING, '\0' + key.q)])])
+    : der(AT.OCTETSTRING, key.d);
+  return der(AT.SEQUENCE, [
+    der(AT.INTEGER, '\0'),
+    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(ED25519_OID)]),
+    der(AT.OCTETSTRING, A.toDer(inner).getBytes())
+  ]);
+}
+
+// ---- Reading certificates and CSRs with any key type ----
+// forge refuses non-RSA keys, so it reads the file with a stand-in RSA key. The original
+// structure is put back and kept, because forge would also rewrite ECDSA signature fields.
+const standInKey = forge.pki.publicKeyToAsn1(forge.pki.setRsaPublicKey(new forge.jsbn.BigInteger('10001', 16), new forge.jsbn.BigInteger('3', 16)));
+function readSigned(asn1, isCert) {
+  const fields = asn1.value[0]?.value;
+  const at = isCert ? (fields?.[0]?.tagClass === A.Class.CONTEXT_SPECIFIC ? 6 : 5) : 2;
+  const spki = fields?.[at];
+  const read = isCert ? forge.pki.certificateFromAsn1 : forge.pki.certificationRequestFromAsn1;
+  const key = Array.isArray(spki?.value?.[0]?.value) ? readPublicKey(spki) : null;
+  let obj;
+  try {
+    if (key) fields[at] = standInKey;
+    obj = read(asn1);
+  } finally {
+    if (key) fields[at] = spki;
+  }
+  if (key) obj.publicKey = key;
+  obj.sourceAsn1 = asn1;
+  return obj;
+}
+const certFromDer = (bytes, options) => readSigned(A.fromDer(bytes, options), true);
+const csrFromDer = bytes => readSigned(A.fromDer(bytes), false);
+
+// forge's own export code (PEM, P7B, PFX) calls these, so it gets the original bytes too
+const forgeOwn = { ...forge.pki };
+forge.pki.certificateToAsn1 = c => c.sourceAsn1 || forgeOwn.certificateToAsn1(c);
+forge.pki.certificationRequestToAsn1 = c => c.sourceAsn1 || forgeOwn.certificationRequestToAsn1(c);
+forge.pki.publicKeyToAsn1 = forge.pki.publicKeyToSubjectPublicKeyInfo = k => k.curve ? publicKeyInfo(k) : forgeOwn.publicKeyToAsn1(k);
+forge.pki.privateKeyToAsn1 = forge.pki.privateKeyToRSAPrivateKey = k => k.curve ? Object.assign(ecPrivateKeyInfo(k), { isPkcs8: true }) : forgeOwn.privateKeyToAsn1(k);
+forge.pki.wrapRsaPrivateKey = k => k.isPkcs8 ? k : forgeOwn.wrapRsaPrivateKey(k);
+
+function keyToPem(key, password) {
+  if (key.n) return password ? forge.pki.encryptRsaPrivateKey(key, password) : forge.pki.privateKeyToPem(key);
+  const info = ecPrivateKeyInfo(key);
+  return password
+    ? forge.pki.encryptedPrivateKeyToPem(forge.pki.encryptPrivateKeyInfo(info, password, { algorithm: 'aes256', count: 10000, saltSize: 16, prfAlgorithm: 'sha256' }))
+    : forge.pki.privateKeyInfoToPem(info);
+}
+// "Proc-Type: 4,ENCRYPTED" form of an EC key
+function decryptLegacyPem(pem, password) {
+  const msg = forge.pem.decode(pem)[0];
+  const [cipher, size] = {
+    'AES-128-CBC': ['AES-CBC', 16], 'AES-192-CBC': ['AES-CBC', 24], 'AES-256-CBC': ['AES-CBC', 32],
+    'DES-EDE3-CBC': ['3DES-CBC', 24], 'DES-CBC': ['DES-CBC', 8]
+  }[msg.dekInfo.algorithm] || [];
+  if (!cipher) throw new Error('unsupported encryption');
+  const iv = forge.util.hexToBytes(msg.dekInfo.parameters);
+  const c = forge.cipher.createDecipher(cipher, forge.pbe.opensslDeriveBytes(password, iv.slice(0, 8), size));
+  c.start({ iv });
+  c.update(forge.util.createBuffer(msg.body));
+  return c.finish() ? A.fromDer(c.output.getBytes()) : null;
+}
+
+function keyText(key) {
+  if (key.n) return `RSA · ${key.n.bitLength()} bits`;
+  return key.curve === 'Ed25519' ? 'Ed25519' : `ECDSA · ${key.curve}`;
+}
+function publicKeyHash(key) {
+  return forge.util.bytesToHex(digest('sha256', A.toDer(forge.pki.publicKeyToAsn1(key)).getBytes()));
+}
+
+// ---- Creating EC keys and signing with Web Crypto ----
+async function newEcKeyPair(curve) {
+  if (!window.crypto?.subtle) throw new Error('This browser does not allow elliptic-curve keys on this page. Choose an RSA key, or open the page in a current browser.');
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: curve }, true, ['sign', 'verify']);
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  const key = readEcPrivateKey(A.fromDer(uint8ToBinaryString(pkcs8)));
+  return { publicKey: { curve: key.curve, q: key.q }, privateKey: key, signer: pair.privateKey };
+}
+// Signs a certificate or CSR that forge has filled in
+async function signObject(obj, keys, isCert) {
+  if (!keys.signer) { obj.sign(keys.privateKey, forge.md.sha256.create()); return; }
+  const { size, hash } = EC_CURVES[keys.publicKey.curve];
+  const oid = Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash);
+  obj.signatureOid = oid;
+  if (isCert) obj.siginfo.algorithmOid = oid;
+  const body = isCert ? forge.pki.getTBSCertificate(obj) : forge.pki.getCertificationRequestInfo(obj);
+  if (isCert) body.value[2] = der(AT.SEQUENCE, [derOid(oid)]); // ECDSA takes no parameters
+  const bytes = toArray(A.toDer(body).getBytes());
+  const raw = uint8ToBinaryString(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: hash.replace('sha', 'SHA-') }, keys.signer, bytes)));
+  const int = s => { const h = toInt(s).toString(16), b = forge.util.hexToBytes(h.length % 2 ? '0' + h : h); return der(AT.INTEGER, b.charCodeAt(0) & 0x80 ? '\0' + b : b); };
+  const sig = der(AT.SEQUENCE, [int(raw.slice(0, size)), int(raw.slice(size))]);
+  obj.sourceAsn1 = der(AT.SEQUENCE, [body, der(AT.SEQUENCE, [derOid(oid)]), der(AT.BITSTRING, '\0' + A.toDer(sig).getBytes())]);
+}
+
 // ============= SAFE HELPERS =============
 const MAX_INPUT_BYTES = 4 * 1048576;
 const SLOT_LETTER = { cert: 'A', key: 'B', intermediates: 'C', bundle: 'D' };
@@ -3390,22 +3705,35 @@ function certFingerprint(c) {
 function sameCert(a, b) { return a === b || certFingerprint(a) === certFingerprint(b); }
 
 function keysMatch(a, b) {
-  return !!(a && b && a.n && b.n) && a.n.equals(b.n) && a.e.equals(b.e);
+  if (!a || !b) return false;
+  if (a.n && b.n) return a.n.equals(b.n) && a.e.equals(b.e);
+  return !!a.curve && a.curve === b.curve && a.q === b.q;
 }
 
-// 'ok' | 'bad' | 'unchecked'. forge throws on a bad RSA signature, so a throw is a failure.
+// 'ok' | 'bad' | 'unchecked'. A bad signature often makes the code throw, so a throw is a failure.
 const RSA_SIG = /^(md5|sha1|sha256|sha384|sha512)WithRSAEncryption$/i;
-function sigVerdict(oidName, verify) {
-  const known = RSA_SIG.test(oidName) || /pss/i.test(oidName);
-  if (!known) return 'unchecked';
+function sigVerdict(issuerKey, obj, rsaVerify) {
+  const oid = obj.signatureOid, name = sigAlgName(obj), hash = ECDSA_HASH[oid];
+  let verify;
+  if (RSA_SIG.test(name) || /pss/i.test(name)) verify = issuerKey.n ? rsaVerify : () => false;
+  else if (hash || oid === ED25519_OID) {
+    verify = () => {
+      const [body, , sig] = obj.sourceAsn1.value;
+      const bytes = forge.asn1.toDer(body).getBytes();
+      if (hash) return !!EC_CURVES[issuerKey.curve] && ecdsaVerify(issuerKey, hash, bytes, bitString(sig));
+      return issuerKey.curve === 'Ed25519' && forge.pki.ed25519.verify({
+        message: toArray(bytes), signature: toArray(bitString(sig)), publicKey: toArray(issuerKey.q)
+      });
+    };
+  } else return 'unchecked';
   try {
     return verify() === true ? 'ok' : 'bad';
   } catch (e) {
     return /unsupported/i.test(e.message || '') ? 'unchecked' : 'bad';
   }
 }
-function checkSig(issuer, child) { return sigVerdict(sigAlgName(child), () => issuer.verify(child)); }
-function checkCsr(csr) { return sigVerdict(sigAlgName(csr), () => csr.verify()); }
+function checkSig(issuer, child) { return sigVerdict(issuer.publicKey, child, () => issuer.verify(child)); }
+function checkCsr(csr) { return sigVerdict(csr.publicKey, csr, () => csr.verify()); }
 
 const _selfCache = new WeakMap();
 function isSelfSigned(c) {
@@ -3472,21 +3800,11 @@ function chooseLeaf(got, all, keys, slotErrors) {
 }
 
 // ---- Reading files ----
-const EC_MESSAGE = 'It uses an elliptic-curve or other non-RSA key, which this tool cannot read yet.';
-const OID_BYTES = {
-  ec: '\x2a\x86\x48\xce\x3d\x02\x01', p256: '\x2a\x86\x48\xce\x3d\x03\x01\x07',
-  ed: '\x2b\x65\x70', ed448: '\x2b\x65\x71', pssKey: '\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a'
-};
 function emptyRead() { return { certs: [], keys: [], csrs: [], problems: [], notes: [] }; }
 
 function readProblem(what, der, err) {
   const msg = err?.message || '';
-  if (/OID is not RSA|RSAPrivateKey|RSA key/i.test(msg) || !msg) {
-    if (['ec', 'ed', 'ed448', 'pssKey'].some(k => der.includes(OID_BYTES[k]))) {
-      const caP256 = what === 'Certificate' && der.includes(OID_BYTES.p256) && /\x55\x1d\x13(\x01\x01\xff)?\x04[\s\S]\x30[\s\S]\x01\x01\xff/.test(der);
-      return `${what} not read. ${EC_MESSAGE}` + (caP256 ? ' It is also a CA with a P-256 key: Chrome and Apple plan to stop trusting public CAs like this on 15 March 2027.' : '');
-    }
-  }
+  if (err instanceof KeyTypeError) return `${what} not read. ${msg}`;
   if (/iteration/i.test(msg)) return `${what} not read. Its password-iteration count is outside the safe limit.`;
   return `${what} not read. The file is damaged or in an unsupported form${msg ? ` (${msg.slice(0, 160)})` : ''}.`;
 }
@@ -3521,21 +3839,23 @@ function pemBody(pem) {
 
 function readCert(der, out, loose = false) {
   try {
-    const asn1 = forge.asn1.fromDer(der, loose ? { parseAllBytes: false } : undefined);
-    const cert = forge.pki.certificateFromAsn1(asn1);
+    const cert = certFromDer(der, loose ? { parseAllBytes: false } : undefined);
     if (!isCertInChain(out.certs, cert)) out.certs.push(cert);
   } catch (e) { out.problems.push(readProblem('Certificate', der, e)); }
 }
 function readCsr(der, out) {
-  try { out.csrs.push(forge.pki.certificationRequestFromAsn1(forge.asn1.fromDer(der))); }
+  try { out.csrs.push(csrFromDer(der)); }
   catch (e) { out.problems.push(readProblem('CSR', der, e)); }
 }
 function addKey(key, der, out) {
-  if (key && key.n && key.d) out.keys.push(key);
+  if (key && key.d && (key.n || key.curve)) out.keys.push(key);
   else out.problems.push(readProblem('Private key', der));
 }
 function readKey(der, out) {
-  try { addKey(forge.pki.privateKeyFromAsn1(forge.asn1.fromDer(der)), der, out); }
+  try {
+    const asn1 = forge.asn1.fromDer(der);
+    addKey(readEcPrivateKey(asn1) || forge.pki.privateKeyFromAsn1(asn1), der, out);
+  }
   catch (e) { out.problems.push(readProblem('Private key', der, e)); }
 }
 function readEncryptedKey(decrypt, pwd, out) {
@@ -3572,10 +3892,12 @@ function readPfx(asn1, der, pwd, out) {
   const oids = forge.pki.oids;
   for (const content of p12.safeContents) for (const bag of content.safeBags) {
     if (bag.type === oids.certBag) {
-      if (bag.cert) { if (!isCertInChain(out.certs, bag.cert)) out.certs.push(bag.cert); }
+      if (bag.cert) readCert(forge.asn1.toDer(forge.pki.certificateToAsn1(bag.cert)).getBytes(), out);
       else if (bag.asn1) readCert(forge.asn1.toDer(bag.asn1).getBytes(), out);
     } else if (bag.type === oids.pkcs8ShroudedKeyBag || bag.type === oids.keyBag) {
-      addKey(bag.key, bag.asn1 ? forge.asn1.toDer(bag.asn1).getBytes() : '', out);
+      if (bag.key) addKey(bag.key, '', out);
+      else if (bag.asn1) readKey(forge.asn1.toDer(bag.asn1).getBytes(), out);
+      else out.problems.push(readProblem('Private key', ''));
     }
   }
 }
@@ -3626,8 +3948,8 @@ function readSlot(s, pwd) {
     else if (type === 'CERTIFICATE REQUEST' || type === 'NEW CERTIFICATE REQUEST') readCsr(der, out);
     else if (type === 'ENCRYPTED PRIVATE KEY') readEncryptedKey(() => forge.pki.decryptPrivateKeyInfo(forge.asn1.fromDer(der), pwd), pwd, out);
     else if (type.endsWith('PRIVATE KEY')) {
-      if (type === 'EC PRIVATE KEY' || type === 'OPENSSH PRIVATE KEY') out.problems.push(type.startsWith('EC') ? `Private key not read. ${EC_MESSAGE}` : 'This is an SSH key, not a certificate key.');
-      else if (hasEncryptedPem(pem)) readEncryptedKey(() => forge.pki.decryptRsaPrivateKey(pem, pwd), pwd, out);
+      if (type === 'OPENSSH PRIVATE KEY') out.problems.push('This is an SSH key, not a certificate key.');
+      else if (hasEncryptedPem(pem)) readEncryptedKey(() => type.startsWith('EC') ? decryptLegacyPem(pem, pwd) : forge.pki.decryptRsaPrivateKey(pem, pwd), pwd, out);
       else readKey(der, out);
     }
     else if (type === 'PKCS7' || type === 'CMS') readDer(der, pwd, out);
@@ -3703,8 +4025,9 @@ function safeFileName(cn) {
 
 // With a callback, forge uses the browser's own key generator and the page stays responsive
 function newKeyPair(bits) {
+  if (EC_CURVES[bits]) return newEcKeyPair(bits);
   return new Promise((resolve, reject) =>
-    forge.pki.rsa.generateKeyPair({ bits, e: 0x10001, workers: 0 }, (err, kp) => err ? reject(err) : resolve(kp)));
+    forge.pki.rsa.generateKeyPair({ bits: Number(bits), e: 0x10001, workers: 0 }, (err, kp) => err ? reject(err) : resolve(kp)));
 }
 
 // ---- Generated keys exist only in this page until they are saved ----
@@ -3840,17 +4163,20 @@ const CLI_COMMANDS = {
     return `openssl pkcs7 -in ${f} -print_certs -out cert.pem`;
   },
   encryptKey: () => {
-    return `openssl rsa -in key.pem -aes256 -out key-encrypted.pem`;
+    return `openssl pkey -in key.pem -aes256 -out key-encrypted.pem`;
   },
   decryptKey: () => {
     const f = cliFilename('key', 'key-encrypted.pem');
-    return `openssl rsa -in ${f} -out key.pem`;
+    return `openssl pkey -in ${f} -out key.pem`;
   },
   generateCsr: () => {
     return `openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US"`;
   },
   generateCsrWithSan: () => {
     return `openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com,DNS:api.example.com"`;
+  },
+  generateCsrEc: () => {
+    return `openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
   generateSelfSigned: () => {
     return `openssl req -x509 -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out cert.pem -days 365 \\\n  -subj "/CN=example.com" \\\n  -addext "subjectAltName=DNS:example.com,DNS:localhost,IP:127.0.0.1" \\\n  -addext "basicConstraints=critical,CA:FALSE" \\\n  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \\\n  -addext "extendedKeyUsage=serverAuth"`;
@@ -4351,6 +4677,7 @@ const CLI_REF_CATALOG = [
   { section: 'Generate', items: [
     { name: 'Generate CSR (basic)', desc: 'Create a new key + CSR for a single domain.', key: 'generateCsr' },
     { name: 'Generate CSR with SANs', desc: 'Create a CSR covering multiple domains.', key: 'generateCsrWithSan' },
+    { name: 'Generate CSR with an elliptic-curve key', desc: 'Same as above with a small, fast ECDSA P-256 key.', key: 'generateCsrEc' },
     { name: 'Generate self-signed cert', desc: 'Create a self-signed server cert for dev/internal use.', key: 'generateSelfSigned' },
     { name: 'Generate self-signed CA', desc: 'Create a private root CA that can sign other certs.', key: 'generateSelfSignedCA' },
   ]},
@@ -4743,6 +5070,17 @@ function runHealthChecks(p, now) {
         'RSA keys below 2048 bits are considered weak and public CAs do not issue for them. Reissue with a key of at least 2048 bits.');
     }
 
+    // KEY TYPE
+    if (c.publicKey.curve === 'P-521' || c.publicKey.curve === 'Ed25519') {
+      add('warning', `${c.publicKey.curve} is not supported by browsers`, `${c.publicKey.curve} key — not for public websites`,
+        `Chrome and other browsers do not accept ${c.publicKey.curve} server certificates, and public CAs do not issue them. Use P-256 or P-384 unless every client is known to support it.`);
+    }
+    const usage = c.getExtension('keyUsage');
+    if (c.publicKey.curve && usage && !usage.digitalSignature) {
+      add('critical', 'Key usage does not allow signing', 'Key usage lacks digitalSignature',
+        'A server with an elliptic-curve key signs every TLS connection, but the Key Usage of this certificate does not include <code>digitalSignature</code>. Clients will reject it.', true);
+    }
+
     // NAMES
     const sanExt = c.getExtension('subjectAltName');
     if (!sanExt?.altNames?.some(a => a.type === 2 || a.type === 7)) {
@@ -4797,6 +5135,10 @@ function runHealthChecks(p, now) {
       } else if (!root && notAfter - now <= 30 * DAY) {
         add('warning', `${role} expiring soon`, `${role} "${cname}" expires soon`,
           `${bold(cname)} expires on ${ymd(notAfter)}. Download the current chain bundle from your CA.`);
+      }
+      if (c.publicKey.curve === 'P-256' && looksPublic(p.cert)) {
+        add('warning', `${role} uses a P-256 key`, `${cname}: P-256 CA key is being phased out`,
+          `${bold(cname)} is a CA with a P-256 key. Chrome and Apple plan to stop trusting public CAs like this on 15 March 2027. Ask your CA for a newer chain. Your own certificate may keep using P-256.`);
       }
       const ku = c.getExtension('keyUsage');
       if ((!root && !isCA(c)) || (ku && !ku.keyCertSign)) {
@@ -5288,6 +5630,9 @@ function checkPlatformCompatibility(cert, p, health) {
   const smallKey = { level: 'warn', text: `${keyBits}-bit RSA key is below the 2048-bit minimum` };
   const weakChain = { level: 'fail', text: 'Chain contains a SHA-1 or MD5 intermediate' };
 
+  const curve = cert.publicKey.curve;
+  const oddCurve = curve === 'P-521' || curve === 'Ed25519';
+
   const make = (name, sub, icon, tests) => ({
     name, sub, icon, issues: [...shared, ...tests.filter(t => t[0]).map(t => t[1])]
   });
@@ -5298,6 +5643,7 @@ function checkPlatformCompatibility(cert, p, health) {
       [sigAlg.includes('sha1'), { level: 'fail', text: 'SHA-1 signature is rejected' }],
       [keyBits && keyBits < 2048, { ...smallKey, level: 'fail' }],
       [!hasSan, { level: 'fail', text: 'No hostname in the SAN; browsers ignore the CN' }],
+      [oddCurve, { level: 'fail', text: `Chrome does not accept ${curve} server certificates` }],
       [weakInt, weakChain],
       [weakKeyInChain, { level: 'fail', text: 'Chain contains a key below 2048 bits' }],
       [tooLong, longIssue],
@@ -5306,6 +5652,7 @@ function checkPlatformCompatibility(cert, p, health) {
     make('Apple / iOS / macOS', 'iOS 13+, macOS 10.15+', '🍎', [
       [/sha1|md5/.test(sigAlg), { level: 'fail', text: 'SHA-1/MD5 signatures are rejected' }],
       [keyBits && keyBits < 2048, { level: 'fail', text: 'Requires RSA keys of at least 2048 bits' }],
+      [curve === 'Ed25519', { level: 'fail', text: 'Ed25519 server certificates are not supported' }],
       [!hasSan, { level: 'fail', text: 'Requires a hostname in the SAN, ignores the CN' }],
       [life > 825 && notBefore >= new Date('2019-07-01'), { level: 'fail', text: 'Validity over 825 days is rejected' }],
       [tooLong && life <= 825, longIssue],
@@ -5316,22 +5663,28 @@ function checkPlatformCompatibility(cert, p, health) {
       [sigAlg.includes('md5'), md5],
       [sigAlg.includes('sha1'), { level: 'fail', text: 'Android 10+ rejects SHA-1 signatures' }],
       [keyBits && keyBits < 2048, smallKey],
+      [oddCurve, { level: 'warn', text: `${curve} may not be accepted; test it first` }],
       [!hasSan, { level: 'fail', text: 'Android 9+ ignores the CN' }]
     ]),
     make('Java / JVM', 'Java 8, 11, 17, 21', '☕', [
       [sigAlg.includes('md5'), { level: 'fail', text: 'MD5 signatures are disabled by default' }],
       [sigAlg.includes('sha1') || weakInt, { level: 'warn', text: 'SHA-1 is disabled for TLS servers that chain to a built-in root' }],
+      [curve === 'Ed25519', { level: 'warn', text: 'Ed25519 needs Java 15 or later' }],
       [keyBits && keyBits < 1024, { level: 'fail', text: 'RSA keys below 1024 bits are disabled' }],
       [keyBits >= 1024 && keyBits < 2048, smallKey]
     ]),
     make('Windows / .NET', 'Windows 10+, Server 2016+', '🪟', [
       [sigAlg.includes('md5'), md5],
       [sigAlg.includes('sha1'), { level: 'warn', text: 'SHA-1 is rejected for publicly trusted chains' }],
+      [curve === 'Ed25519', { level: 'fail', text: 'Windows TLS does not support Ed25519 certificates' }],
+      [curve === 'P-521', { level: 'warn', text: 'P-521 may be disabled; test it first' }],
       [keyBits && keyBits < 1024, { level: 'fail', text: 'Key is too small' }],
       [keyBits >= 1024 && keyBits < 2048, { level: 'warn', text: 'RSA keys below 2048 bits are deprecated for TLS' }]
     ]),
     make('Legacy Systems', 'Java 7, Android 6-, IE11, OpenSSL <1.0.2', '🗄️', [
       [keyBits > 4096, { level: 'warn', text: 'Keys over 4096 bits may not be supported' }],
+      [curve === 'Ed25519', { level: 'fail', text: 'Ed25519 is not supported' }],
+      [curve && curve !== 'Ed25519', { level: 'warn', text: 'Very old clients may support only RSA certificates' }],
       [sigAlg.includes('pss'), { level: 'fail', text: 'RSASSA-PSS signatures are not supported' }]
     ])
   ];
@@ -5562,17 +5915,6 @@ function buildCertSection(cert, chain) {
   const der = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
   md5.update(der); sha1.update(der); sha256.update(der);
 
-  // Key algorithm
-  let keyAlg = 'Unknown';
-  let keySize = '';
-  if (cert.publicKey.n) {
-    keyAlg = 'RSA';
-    keySize = cert.publicKey.n.bitLength() + ' bits';
-  } else if (cert.publicKey.curve) {
-    keyAlg = 'EC';
-    keySize = cert.publicKey.curve;
-  }
-
   const selfSigned = isSelfSigned(cert);
 
   return `
@@ -5598,7 +5940,8 @@ function buildCertSection(cert, chain) {
     </div>
     <div class="val-section">
       <div class="sec-head"><h3>Crypto</h3><button type="button" class="hover-help" data-tip="The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.)." aria-label="Help: The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.).">?</button></div>
-      <div class="val-row"><span class="k">Public Key</span><span class="v">${keyAlg} · ${keySize}</span></div>
+      <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(cert.publicKey)}</span></div>
+      <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
       <div class="val-row"><span class="k">Sig Algorithm</span><span class="v">${escapeHtml(sigAlgName(cert))}</span></div>
       <div class="val-row"><span class="k">Key Usage <button type="button" class="hover-help" data-tip="Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc." aria-label="Help: Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc.">?</button></span><span class="v">${usage}</span></div>
       ${ekuStr ? `<div class="val-row"><span class="k">Ext Key Usage <button type="button" class="hover-help" data-tip="Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping." aria-label="Help: Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping.">?</button></span><span class="v">${ekuStr}</span></div>` : ''}
@@ -5614,7 +5957,6 @@ function buildCertSection(cert, chain) {
 
 function buildCSRSection(csr) {
   const cn = fieldText(csr.subject, 'CN') || '—';
-  const size = csr.publicKey.n ? `RSA · ${csr.publicKey.n.bitLength()} bits` : 'Unknown';
   const sig = checkCsr(csr);
   return `
     <div class="val-section">
@@ -5625,7 +5967,8 @@ function buildCSRSection(csr) {
     </div>
     <div class="val-section">
       <h3>CSR Crypto</h3>
-      <div class="val-row"><span class="k">Public Key</span><span class="v">${size}</span></div>
+      <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(csr.publicKey)}</span></div>
+      <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
       <div class="val-row"><span class="k">Signature OK</span><span class="v ${sig === 'ok' ? 'ok' : 'err'}">${sig === 'ok' ? 'YES' : sig === 'bad' ? 'NO' : 'NOT CHECKED'}</span></div>
     </div>
   `;
@@ -5636,8 +5979,7 @@ function buildKeySection(key, cert) {
   return `
     <div class="val-section">
       <div class="sec-head"><h3>Private Key</h3>${cliChip('matchKey', 'Match key/cert CLI')}</div>
-      <div class="val-row"><span class="k">Algorithm</span><span class="v">RSA</span></div>
-      <div class="val-row"><span class="k">Key Size</span><span class="v">${key.n.bitLength()} bits</span></div>
+      <div class="val-row"><span class="k">Key Type</span><span class="v">${keyText(key)}</span></div>
       ${matches !== null ? `<div class="val-row"><span class="k">Matches Cert</span><span class="v ${matches ? 'ok' : 'err'}">${matches ? 'YES' : 'NO'}</span></div>` : ''}
     </div>
   `;
@@ -5801,7 +6143,7 @@ function doConvert(previewOnly) {
     }
     else if (f === 'key') {
       if (!p.key) throw new Error('No private key available');
-      output = pwd ? forge.pki.encryptRsaPrivateKey(p.key, pwd) : forge.pki.privateKeyToPem(p.key);
+      output = keyToPem(p.key, pwd);
       filename = `${baseName}.key`;
       detail = pwd ? ' (encrypted)' : ' (UNENCRYPTED private key)';
     }
@@ -5948,8 +6290,8 @@ async function generateCSR() {
       ['localityName', $('csr-l').value],
       ['emailAddress', $('csr-email').value]
     ]);
-    const keySize = parseInt($('csr-keysize').value, 10);
-    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">Generating ${keySize}-bit RSA key pair.</div></div>`;
+    const keySize = $('csr-keysize').value;
+    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">Creating the key pair.</div></div>`;
     await new Promise(r => setTimeout(r, 50));
 
     const keypair = await newKeyPair(keySize);
@@ -5959,20 +6301,20 @@ async function generateCSR() {
     if (altNames.length) {
       csr.setAttributes([{ name: 'extensionRequest', extensions: [{ name: 'subjectAltName', altNames }] }]);
     }
-    csr.sign(keypair.privateKey, forge.md.sha256.create());
+    await signObject(csr, keypair, false);
 
     const csrPem = forge.pki.certificationRequestToPem(csr);
     // Read the result back before calling it a success
-    const back = forge.pki.certificationRequestFromPem(csrPem);
-    if (checkCsr(back) !== 'ok' || (csrSans(back)?.altNames?.length || 0) !== altNames.length) {
+    const back = csrFromDer(pemBody(csrPem));
+    if (checkCsr(back) !== 'ok' || !keysMatch(back.publicKey, keypair.privateKey) || (csrSans(back)?.altNames?.length || 0) !== altNames.length) {
       throw new Error('The generated CSR did not pass its own check.');
     }
-    const keyPem = forge.pki.privateKeyToPem(keypair.privateKey);
+    const keyPem = keyToPem(keypair.privateKey);
     const safeName = safeFileName(cn);
 
     renderGenResult(result, [
-      { name: `${safeName}.csr`, content: csrPem, label: 'CSR (submit to your CA)', meta: `${keySize}-bit · ${(csrPem.length / 1024).toFixed(1)} KB` },
-      { name: `${safeName}.key`, content: keyPem, label: 'Private key (KEEP SECRET)', meta: `${keySize}-bit RSA · unencrypted`, sensitive: true }
+      { name: `${safeName}.csr`, content: csrPem, label: 'CSR (submit to your CA)', meta: `${keyText(keypair.publicKey)} · ${(csrPem.length / 1024).toFixed(1)} KB` },
+      { name: `${safeName}.key`, content: keyPem, label: 'Private key (KEEP SECRET)', meta: `${keyText(keypair.publicKey)} · unencrypted`, sensitive: true }
     ], `CSR generated for ${altNames.length ? `<strong>${altNames.map(a => escapeHtml(a.ip || a.value)).join(', ')}</strong>` : 'a name with <strong>no hostnames in the SAN</strong> (browsers will reject a server certificate without them)'}. <strong>Submit the .csr to your Certificate Authority</strong> to receive your signed certificate. <strong>Download the .key file now and store it securely</strong>: you'll need it to deploy the issued cert, and it cannot be recovered after you close this page.`);
   } catch (err) {
     console.error(err);
@@ -6003,8 +6345,8 @@ async function generateSelfSigned() {
       ['organizationName', $('ss-o').value],
       ['countryName', $('ss-c').value]
     ]);
-    const keySize = parseInt($('ss-keysize').value, 10);
-    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">Generating ${keySize}-bit ${isCaType ? 'CA' : 'server'} certificate valid for ${days} days.</div></div>`;
+    const keySize = $('ss-keysize').value;
+    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">Creating a ${isCaType ? 'CA' : 'server'} certificate valid for ${days} days.</div></div>`;
     await new Promise(r => setTimeout(r, 50));
 
     const keypair = await newKeyPair(keySize);
@@ -6022,20 +6364,21 @@ async function generateSelfSigned() {
       { name: 'keyUsage', keyCertSign: true, cRLSign: true, digitalSignature: true, critical: true }
     ] : [
       { name: 'basicConstraints', cA: false },
-      { name: 'keyUsage', digitalSignature: true, keyEncipherment: true, critical: true },
+      { name: 'keyUsage', digitalSignature: true, keyEncipherment: !keypair.signer, critical: true },
       { name: 'extKeyUsage', serverAuth: true, clientAuth: true }
     ];
     if (altNames.length) extensions.push({ name: 'subjectAltName', altNames });
     extensions.push({ name: 'subjectKeyIdentifier' });
+    if (keypair.signer) cert.generateSubjectKeyIdentifier = () => forge.util.createBuffer(digest('sha1', keypair.publicKey.q));
     cert.setExtensions(extensions);
-    cert.sign(keypair.privateKey, forge.md.sha256.create());
+    await signObject(cert, keypair, true);
 
     const certPem = forge.pki.certificateToPem(cert);
-    const back = forge.pki.certificateFromPem(certPem);
-    if (!isSelfSigned(back) || (back.getExtension('subjectAltName')?.altNames?.length || 0) !== altNames.length) {
+    const back = certFromDer(pemBody(certPem));
+    if (!isSelfSigned(back) || !keysMatch(back.publicKey, keypair.privateKey) || (back.getExtension('subjectAltName')?.altNames?.length || 0) !== altNames.length) {
       throw new Error('The generated certificate did not pass its own check.');
     }
-    const keyPem = forge.pki.privateKeyToPem(keypair.privateKey);
+    const keyPem = keyToPem(keypair.privateKey);
     const safeName = safeFileName(cn);
 
     const message = isCaType
@@ -6043,8 +6386,8 @@ async function generateSelfSigned() {
       : `Self-signed certificate generated, valid for ${days} days. Configure your server with both files, and <strong>download the .key now</strong>: it cannot be recovered after you close this page. <strong>Clients will see security warnings</strong> unless you add this cert to their trust store. <strong>Do not use on the public internet</strong> — for dev/internal only.`;
 
     renderGenResult(result, [
-      { name: `${safeName}.crt`, content: certPem, label: isCaType ? 'CA certificate (public)' : 'Server certificate', meta: `${keySize}-bit · ${days}d validity` },
-      { name: `${safeName}.key`, content: keyPem, label: 'Private key (KEEP SECRET)', meta: `${keySize}-bit RSA · unencrypted`, sensitive: true }
+      { name: `${safeName}.crt`, content: certPem, label: isCaType ? 'CA certificate (public)' : 'Server certificate', meta: `${keyText(keypair.publicKey)} · ${days}d validity` },
+      { name: `${safeName}.key`, content: keyPem, label: 'Private key (KEEP SECRET)', meta: `${keyText(keypair.publicKey)} · unencrypted`, sensitive: true }
     ], message);
   } catch (err) {
     console.error(err);
@@ -6186,15 +6529,12 @@ function compareCerts() {
   rows.push({ field: 'Not After', a: cert1.validity.notAfter.toISOString().split('T')[0], b: cert2.validity.notAfter.toISOString().split('T')[0] });
 
   // Key info
-  const keyInfo = c => {
-    if (c.publicKey.n) return `RSA ${c.publicKey.n.bitLength()}-bit`;
-    return 'unknown';
-  };
+  const keyInfo = c => keyText(c.publicKey);
   rows.push({ field: 'Public Key', a: keyInfo(cert1), b: keyInfo(cert2) });
 
-  // Public key modulus (truncated) — to detect key rotation
-  const keyMod = c => c.publicKey.n ? c.publicKey.n.toString(16).slice(-16) : '—';
-  rows.push({ field: 'Key Mod (last 16)', a: keyMod(cert1), b: keyMod(cert2) });
+  // Shortened hash of the public key — shows whether the key was rotated
+  const keyHash = c => publicKeyHash(c.publicKey).slice(0, 16);
+  rows.push({ field: 'Key Hash (first 16)', a: keyHash(cert1), b: keyHash(cert2) });
 
   const sigAlg = c => forge.pki.oids[c.signatureOid] || c.signatureOid;
   rows.push({ field: 'Sig Algorithm', a: sigAlg(cert1), b: sigAlg(cert2) });
@@ -6227,8 +6567,8 @@ function compareCerts() {
       banner = `<div class="result-banner warn"><div class="result-banner-title">Same names, but not a renewal</div><div class="result-banner-body">Certificate B covers the same names, but it ${current ? 'does not last longer than certificate A' : 'has already expired'}. You may have loaded the old certificate.</div></div>`;
     } else if (sameIdentity && differentSerial) {
       let detail = `Same subject, same SAN coverage, different serial — this looks like a <strong>renewal</strong> of the same certificate.`;
-      if (sameKey) detail += ` The private key was <strong>reused</strong> (same modulus) — your existing <code>.key</code> file still works.`;
-      else detail += ` The private key was <strong>rotated</strong> (new modulus) — you'll need a new <code>.key</code> file to deploy this.`;
+      if (sameKey) detail += ` The private key was <strong>reused</strong> (same public key) — your existing <code>.key</code> file still works.`;
+      else detail += ` The private key was <strong>rotated</strong> (new public key) — you'll need a new <code>.key</code> file to deploy this.`;
       if (!sameIssuer) detail += ` The <strong>issuer is different</strong>, so check that this is the CA you expect and update the intermediates.`;
       banner = `<div class="result-banner ok"><div class="result-banner-title">↻ Renewal detected</div><div class="result-banner-body">${detail}</div></div>`;
     } else {

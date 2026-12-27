@@ -18,7 +18,8 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 
 ## Limits
 
-- RSA only. Elliptic-curve certificates and keys are recognised but cannot be read yet.
+- Supports RSA, ECDSA (P-256, P-384, P-521) and Ed25519. It generates RSA, P-256 and P-384 keys. Other curves, Ed448 and RSA-PSS keys are refused with a message.
+- No supported key type is quantum-safe. Post-quantum certificates and keys (ML-DSA, SLH-DSA) are recognised by name but cannot be read or checked yet.
 - It works offline, so it cannot check revocation or whether a CA is publicly trusted.
 
 ## Change it
