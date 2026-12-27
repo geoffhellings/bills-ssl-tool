@@ -3285,7 +3285,8 @@ function downloadFile(filename, data, mime = 'application/octet-stream') {
 
 // ============= ELLIPTIC-CURVE SUPPORT =============
 // node-forge handles only RSA. This adds NIST curves (ECDSA) and Ed25519.
-// Keys are { curve, q, d }: q is the public point and d the private value, as byte strings.
+// Keys are { curve, q, d }: q is the public key and d the private one, as byte strings.
+// curve also names the key type for Ed25519 and ML-DSA.
 // The arithmetic below only checks signatures and derives public keys on this computer;
 // creating keys and signing use the browser's own Web Crypto.
 const EC_CURVES = {
@@ -3325,9 +3326,10 @@ for (const [oid, name] of Object.entries({
   '1.2.840.10045.4.3.4': 'ecdsa-with-SHA512', [ED25519_OID]: 'Ed25519', '1.3.101.113': 'Ed448'
 })) { forge.pki.oids[oid] = name; forge.pki.oids[name] = oid; }
 
-// Post-quantum signature algorithms: named, but not read or checked
+// Post-quantum signature algorithms. ML-DSA is read and checked; SLH-DSA is only named
 const PQ_NAMES = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87',
   ...['SHA2', 'SHAKE'].flatMap(h => ['128s', '128f', '192s', '192f', '256s', '256f'].map(s => `SLH-DSA-${h}-${s}`))];
+const pqName = oid => PQ_OIDS[oid];
 const PQ_OIDS = Object.fromEntries(PQ_NAMES.map((name, i) => [`2.16.840.1.101.3.4.3.${17 + i}`, name]));
 for (const [oid, name] of Object.entries(PQ_OIDS)) { forge.pki.oids[oid] = name; forge.pki.oids[name] = oid; }
 
@@ -3423,6 +3425,10 @@ const A = forge.asn1, AT = A.Type;
 const der = (type, value, constructed = Array.isArray(value)) => A.create(A.Class.UNIVERSAL, type, constructed, value);
 const derOid = oid => der(AT.OID, A.oidToDer(oid).getBytes());
 const derTag = (tag, value) => A.create(A.Class.CONTEXT_SPECIFIC, tag, true, value);
+const mlDsaName = node => {
+  const name = node?.type === AT.OID && pqName(A.derToOid(node.value));
+  return name in ML_DSA ? name : null;
+};
 const isOid = (node, oid) => node?.type === AT.OID && A.derToOid(node.value) === oid;
 // forge tries to look inside bit strings; this returns their own bytes
 function bitString(node) {
@@ -3434,6 +3440,251 @@ function curveOf(node) {
   const hit = Object.keys(EC_CURVES).find(c => isOid(node, EC_CURVES[c].oid));
   if (!hit) throw new KeyTypeError('It uses an elliptic curve this tool does not support. Supported: P-256, P-384, P-521 and Ed25519.');
   return hit;
+}
+
+// ============= ML-DSA (post-quantum, FIPS 204) =============
+// Checks signatures and works out the public key that belongs to a private key.
+// It does not create keys or sign. Byte strings go in and out; the maths uses arrays.
+const ML_DSA = {
+  'ML-DSA-44': { k: 4, l: 4, eta: 2, tau: 39, gamma1Bits: 17, gamma2: 95232, omega: 80, hashLen: 32 },
+  'ML-DSA-65': { k: 6, l: 5, eta: 4, tau: 49, gamma1Bits: 19, gamma2: 261888, omega: 55, hashLen: 48 },
+  'ML-DSA-87': { k: 8, l: 7, eta: 2, tau: 60, gamma1Bits: 19, gamma2: 261888, omega: 75, hashLen: 64 }
+};
+const MQ = 8380417;
+
+// ---- SHAKE (SHA-3) ----
+// 64-bit lanes are kept as two 32-bit halves: low at 2i, high at 2i + 1
+const KECCAK_RC = [], KECCAK_STEPS = [];
+{
+  let lfsr = 1;
+  for (let round = 0; round < 24; round++) {
+    let lo = 0, hi = 0;
+    for (let j = 0; j < 7; j++) {
+      if (lfsr & 1) { const bit = (1 << j) - 1; if (bit < 32) lo |= 1 << bit; else hi |= 1 << (bit - 32); }
+      lfsr = lfsr & 0x80 ? (lfsr << 1 ^ 0x171) & 0xff : lfsr << 1;
+    }
+    KECCAK_RC.push([lo, hi]);
+  }
+  for (let i = 0, x = 1, y = 0; i < 24; i++) {
+    [x, y] = [y, (2 * x + 3 * y) % 5];
+    KECCAK_STEPS.push([x + 5 * y, (i + 1) * (i + 2) / 2 % 64]);
+  }
+}
+function keccak(s) {
+  const c = new Int32Array(10), row = new Int32Array(10);
+  for (const [rcLo, rcHi] of KECCAK_RC) {
+    for (let i = 0; i < 10; i++) c[i] = s[i] ^ s[i + 10] ^ s[i + 20] ^ s[i + 30] ^ s[i + 40];
+    for (let x = 0; x < 5; x++) {
+      const a = 2 * ((x + 4) % 5), b = 2 * ((x + 1) % 5);
+      const lo = c[a] ^ (c[b] << 1 | c[b + 1] >>> 31), hi = c[a + 1] ^ (c[b + 1] << 1 | c[b] >>> 31);
+      for (let i = 2 * x; i < 50; i += 10) { s[i] ^= lo; s[i + 1] ^= hi; }
+    }
+    let lo = s[2], hi = s[3];
+    for (const [to, turn] of KECCAK_STEPS) {
+      if (turn >= 32) [lo, hi] = [hi, lo];
+      const n = turn % 32, nextLo = s[2 * to], nextHi = s[2 * to + 1];
+      s[2 * to] = n ? lo << n | hi >>> 32 - n : lo;
+      s[2 * to + 1] = n ? hi << n | lo >>> 32 - n : hi;
+      lo = nextLo; hi = nextHi;
+    }
+    for (let y = 0; y < 50; y += 10) {
+      for (let i = 0; i < 10; i++) row[i] = s[y + i];
+      for (let i = 0; i < 10; i++) s[y + i] = row[i] ^ (~row[(i + 2) % 10] & row[(i + 4) % 10]);
+    }
+    s[0] ^= rcLo; s[1] ^= rcHi;
+  }
+}
+// Returns a function that gives the next output byte
+function shake(bits, ...parts) {
+  const rate = bits === 128 ? 168 : 136, s = new Int32Array(50);
+  const xor = (i, b) => { s[i >> 2] ^= b << 8 * (i & 3); };
+  let at = 0;
+  for (const part of parts) for (const b of part) {
+    xor(at++, b);
+    if (at === rate) { keccak(s); at = 0; }
+  }
+  xor(at, 0x1f); xor(rate - 1, 0x80);
+  at = rate;
+  return () => {
+    if (at === rate) { keccak(s); at = 0; }
+    const b = s[at >> 2] >>> 8 * (at & 3) & 0xff;
+    at++;
+    return b;
+  };
+}
+const take = (next, n) => Uint8Array.from({ length: n }, next);
+
+// ---- Polynomials: 256 numbers modulo MQ ----
+const MLDSA_ZETAS = (() => {
+  const powers = [1];
+  for (let i = 1; i < 256; i++) powers.push(powers[i - 1] * 1753 % MQ);
+  return powers.map((_, i) => powers[parseInt(i.toString(2).padStart(8, '0').split('').reverse().join(''), 2)]);
+})();
+function ntt(w) {
+  for (let len = 128, m = 0; len; len >>= 1) for (let start = 0; start < 256; start += 2 * len) {
+    const z = MLDSA_ZETAS[++m];
+    for (let j = start; j < start + len; j++) {
+      const t = z * w[j + len] % MQ;
+      w[j + len] = (w[j] - t + MQ) % MQ;
+      w[j] = (w[j] + t) % MQ;
+    }
+  }
+  return w;
+}
+function inverseNtt(w) {
+  for (let len = 1, m = 256; len < 256; len <<= 1) for (let start = 0; start < 256; start += 2 * len) {
+    const z = MQ - MLDSA_ZETAS[--m];
+    for (let j = start; j < start + len; j++) {
+      const t = w[j];
+      w[j] = (t + w[j + len]) % MQ;
+      w[j + len] = z * (t - w[j + len] + MQ) % MQ;
+    }
+  }
+  return w.map(v => v * 8347681 % MQ);
+}
+function unpackBits(bytes, bits) {
+  const out = [];
+  let acc = 0, have = 0;
+  for (const b of bytes) {
+    acc |= b << have; have += 8;
+    while (have >= bits) { out.push(acc & (1 << bits) - 1); acc >>>= bits; have -= bits; }
+  }
+  return out;
+}
+function packBits(values, bits) {
+  const out = [];
+  let acc = 0, have = 0;
+  for (const v of values) {
+    acc |= v << have; have += bits;
+    while (have >= 8) { out.push(acc & 0xff); acc >>>= 8; have -= 8; }
+  }
+  return out;
+}
+const signed = v => v > MQ >> 1 ? v - MQ : v;
+const positive = v => v < 0 ? v + MQ : v;
+
+// A·v for the public matrix A, which is generated from rho. v is already in NTT form.
+function matrixTimes(rho, v, k) {
+  return Array.from({ length: k }, (_, row) => {
+    const sum = new Array(256).fill(0);
+    v.forEach((poly, column) => {
+      const next = shake(128, rho, [column, row]);
+      for (let i = 0; i < 256;) {
+        const a = next() | next() << 8 | (next() & 0x7f) << 16;
+        if (a < MQ) { sum[i] = (sum[i] + a * poly[i]) % MQ; i++; }
+      }
+    });
+    return sum;
+  });
+}
+
+function mlDsaVerify(name, publicKey, message, signature) {
+  const { k, l, tau, eta, gamma1Bits, gamma2, omega, hashLen } = ML_DSA[name];
+  const pk = toArray(publicKey), sig = toArray(signature);
+  const zLen = 32 * (gamma1Bits + 1), hintAt = hashLen + l * zLen;
+  if (pk.length !== 32 + 320 * k || sig.length !== hintAt + omega + k) return false;
+
+  const z = [], gamma1 = 1 << gamma1Bits, limit = gamma1 - tau * eta;
+  for (let i = 0; i < l; i++) {
+    const poly = unpackBits(sig.subarray(hashLen + i * zLen, hashLen + (i + 1) * zLen), gamma1Bits + 1).map(v => gamma1 - v);
+    if (poly.some(v => Math.abs(v) >= limit)) return false;
+    z.push(ntt(poly.map(positive)));
+  }
+
+  // Hints have only one valid encoding: rising positions, zeros after the last
+  const hints = [], hint = sig.subarray(hintAt);
+  let at = 0;
+  for (let i = 0; i < k; i++) {
+    const end = hint[omega + i], set = new Set();
+    if (end < at || end > omega) return false;
+    for (let first = at; at < end; at++) {
+      if (at > first && hint[at - 1] >= hint[at]) return false;
+      set.add(hint[at]);
+    }
+    hints.push(set);
+  }
+  while (at < omega) if (hint[at++]) return false;
+
+  const challenge = sig.subarray(0, hashLen), next = shake(256, challenge);
+  const signs = take(next, 8), c = new Array(256).fill(0);
+  for (let i = 256 - tau, n = 0; i < 256; i++, n++) {
+    let j;
+    do j = next(); while (j > i);
+    c[i] = c[j];
+    c[j] = signs[n >> 3] >> (n & 7) & 1 ? MQ - 1 : 1;
+  }
+  ntt(c);
+
+  const m = (MQ - 1) / (2 * gamma2), high = [];
+  matrixTimes(pk.subarray(0, 32), z, k).forEach((az, row) => {
+    const t1 = ntt(unpackBits(pk.subarray(32 + 320 * row, 352 + 320 * row), 10).map(v => v * 8192));
+    const w = inverseNtt(az.map((v, i) => (v - c[i] * t1[i] % MQ + MQ) % MQ));
+    high.push(...packBits(w.map((r, i) => {
+      let low = r % (2 * gamma2);
+      if (low > gamma2) low -= 2 * gamma2;
+      let top = (r - low) / (2 * gamma2);
+      if (r - low === MQ - 1) { top = 0; low--; }
+      return hints[row].has(i) ? (top + (low > 0 ? 1 : m - 1)) % m : top;
+    }), m === 44 ? 6 : 4));
+  });
+  const mu = take(shake(256, take(shake(256, pk), 64), [0, 0], toArray(message)), 64);
+  const expected = take(shake(256, mu, high), hashLen);
+  return expected.every((b, i) => b === challenge[i]);
+}
+
+// Public key and full private key from the secret parts
+function mlDsaExpand(name, rho, secret, s1, s2) {
+  const { k, eta } = ML_DSA[name], etaBits = eta === 2 ? 3 : 4;
+  const t = matrixTimes(rho, s1.map(p => ntt(p.map(positive))), k).map((row, r) => inverseNtt(row).map((v, i) => (v + positive(s2[r][i])) % MQ));
+  const high = [], low = [];
+  for (const poly of t) {
+    const lows = poly.map(v => { const r = v % 8192; return r > 4096 ? r - 8192 : r; });
+    high.push(...packBits(poly.map((v, i) => (v - lows[i]) / 8192), 10));
+    low.push(...packBits(lows.map(v => 4096 - v), 13));
+  }
+  const publicKey = [...rho, ...high];
+  const small = [...s1, ...s2].flatMap(p => packBits(p.map(v => eta - v), etaBits));
+  return {
+    publicKey: uint8ToBinaryString(Uint8Array.from(publicKey)),
+    privateKey: uint8ToBinaryString(Uint8Array.from([...rho, ...secret, ...take(shake(256, publicKey), 64), ...small, ...low]))
+  };
+}
+function mlDsaFromSeed(name, seed) {
+  const { k, l, eta } = ML_DSA[name];
+  if (seed.length !== 32) throw new Error('damaged private key');
+  const all = take(shake(256, toArray(seed), [k, l]), 128);
+  const polys = Array.from({ length: l + k }, (_, n) => {
+    const next = shake(256, all.subarray(32, 96), [n, 0]), poly = [];
+    while (poly.length < 256) {
+      const b = next();
+      for (const v of [b & 15, b >> 4]) {
+        if (poly.length < 256 && v < (eta === 2 ? 15 : 9)) poly.push(eta === 2 ? 2 - v % 5 : 4 - v);
+      }
+    }
+    return poly;
+  });
+  return mlDsaExpand(name, all.subarray(0, 32), all.subarray(96, 128), polys.slice(0, l), polys.slice(l));
+}
+function mlDsaFromExpanded(name, privateKey) {
+  const { k, l, eta } = ML_DSA[name], sk = toArray(privateKey), size = eta === 2 ? 96 : 128;
+  if (sk.length !== 128 + size * (k + l) + 416 * k) throw new Error('damaged private key');
+  const polys = Array.from({ length: l + k }, (_, n) => unpackBits(sk.subarray(128 + n * size, 128 + (n + 1) * size), size / 32).map(v => eta - v));
+  if (polys.flat().some(v => v < -eta)) throw new Error('damaged private key');
+  const made = mlDsaExpand(name, sk.subarray(0, 32), sk.subarray(32, 64), polys.slice(0, l), polys.slice(l));
+  if (made.privateKey !== privateKey) throw new Error('damaged private key');
+  return made;
+}
+// The file may hold the 32-byte seed, the full key, or both (RFC 9881)
+function readMlDsaKey(name, info) {
+  const body = info.value[2].value, node = A.fromDer(body);
+  let made;
+  if (node.tagClass === A.Class.CONTEXT_SPECIFIC && node.type === 0) made = mlDsaFromSeed(name, node.value);
+  else if (node.type === AT.OCTETSTRING) made = mlDsaFromExpanded(name, node.value);
+  else if (node.type === AT.SEQUENCE && node.value.length === 2) {
+    made = mlDsaFromSeed(name, node.value[0].value);
+    if (made.privateKey !== node.value[1].value) throw new Error('its two private parts do not match');
+  } else throw new Error('damaged private key');
+  return { curve: name, q: made.publicKey, d: body, info };
 }
 
 // Public key, or null when it is RSA and forge should read it
@@ -3448,13 +3699,19 @@ function readPublicKey(spki) {
     if (q.length !== 32) throw new Error('damaged public key');
     return { curve: 'Ed25519', q };
   }
+  const pq = mlDsaName(alg[0]);
+  if (pq) {
+    const q = bitString(spki.value[1]);
+    if (q.length !== 32 + 320 * ML_DSA[pq].k) throw new Error('damaged public key');
+    return { curve: pq, q };
+  }
   if (!isOid(alg[0], forge.pki.oids.rsaEncryption)) throw unsupportedKey(alg[0]);
   return null;
 }
 function publicKeyInfo(key) {
   const curve = EC_CURVES[key.curve];
   return der(AT.SEQUENCE, [
-    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(ED25519_OID)]),
+    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(forge.pki.oids[key.curve])]),
     der(AT.BITSTRING, '\0' + key.q)
   ]);
 }
@@ -3476,6 +3733,8 @@ function readEcPrivateKey(asn1) {
   let inner = asn1, curve = null;
   if (Array.isArray(v[1].value)) {
     const alg = v[1].value;
+    const pq = mlDsaName(alg[0]);
+    if (pq) return readMlDsaKey(pq, asn1);
     if (isOid(alg[0], ED25519_OID)) return makeEcKey('Ed25519', A.fromDer(v[2].value).value);
     if (!isOid(alg[0], EC_KEY_OID)) {
       if (!isOid(alg[0], forge.pki.oids.rsaEncryption)) throw unsupportedKey(alg[0]);
@@ -3493,13 +3752,14 @@ function readEcPrivateKey(asn1) {
   return key;
 }
 function ecPrivateKeyInfo(key) {
+  if (key.info) return key.info; // ML-DSA keys are written back exactly as they were read
   const curve = EC_CURVES[key.curve];
   const inner = curve
     ? der(AT.SEQUENCE, [der(AT.INTEGER, '\x01'), der(AT.OCTETSTRING, key.d), derTag(1, [der(AT.BITSTRING, '\0' + key.q)])])
     : der(AT.OCTETSTRING, key.d);
   return der(AT.SEQUENCE, [
     der(AT.INTEGER, '\0'),
-    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(ED25519_OID)]),
+    der(AT.SEQUENCE, curve ? [derOid(EC_KEY_OID), derOid(curve.oid)] : [derOid(forge.pki.oids[key.curve])]),
     der(AT.OCTETSTRING, A.toDer(inner).getBytes())
   ]);
 }
@@ -3560,7 +3820,12 @@ function decryptLegacyPem(pem, password) {
 
 function keyText(key) {
   if (key.n) return `RSA · ${key.n.bitLength()} bits`;
-  return key.curve === 'Ed25519' ? 'Ed25519' : `ECDSA · ${key.curve}`;
+  return EC_CURVES[key.curve] ? `ECDSA · ${key.curve}` : key.curve;
+}
+// True when a client must understand post-quantum signatures to use this chain.
+// A root's own signature does not count, because clients do not check it.
+function needsMlDsa(certs) {
+  return certs.some(c => c.publicKey.curve in ML_DSA || (pqName(c.signatureOid) && !isSelfSigned(c)));
 }
 function publicKeyHash(key) {
   return forge.util.bytesToHex(digest('sha256', A.toDer(forge.pki.publicKeyToAsn1(key)).getBytes()));
@@ -3592,14 +3857,30 @@ function cnsaProblems(obj) {
   }
   return problems;
 }
+// CNSA 2.0 is the post-quantum version: ML-DSA-87 only
+function cnsa2Problems(obj) {
+  const name = sigAlgName(obj), problems = [];
+  if (obj.publicKey.curve !== 'ML-DSA-87') problems.push(`${obj.publicKey.curve} key, needs ML-DSA-87`);
+  if (name !== 'ML-DSA-87') problems.push(`signed with ${name}, needs ML-DSA-87`);
+  return problems;
+}
+function quantumRow(obj) {
+  const key = obj.publicKey.curve in ML_DSA, name = sigAlgName(obj), sig = !!pqName(obj.signatureOid);
+  const text = key && sig ? 'Yes · key and signature, for this file only'
+    : key ? `Partly · the key is, but the signature (${name}) is not`
+    : sig ? `Partly · the signature is, but the ${keyText(obj.publicKey).replace(' · ', ' ')} key is not`
+    : 'No · RSA and elliptic-curve keys are not';
+  return `<div class="val-row"><span class="k">Quantum-safe</span><span class="v v-prose">${escapeHtml(text)}</span></div>`;
+}
 function cnsaRow(obj) {
+  const v2 = obj.publicKey.curve in ML_DSA;
   let text;
   try {
-    const problems = cnsaProblems(obj);
-    text = problems.length ? `Not met · ${problems.join('; ')}` : 'Met · interim standard, not quantum-safe';
+    const problems = v2 ? cnsa2Problems(obj) : cnsaProblems(obj);
+    text = problems.length ? `Not met · ${problems.join('; ')}` : v2 ? 'Met' : 'Met · interim standard, not quantum-safe';
   } catch (e) { text = 'Could not be checked'; }
-  const tip = "NSA's algorithm list for national security systems: RSA 3072 or larger, or ECDSA P-384, signed with SHA-384. Most public websites do not need it. Checks this file only, not the rest of the chain or the server. The post-quantum version, CNSA 2.0, needs ML-DSA-87.";
-  return `<div class="val-row"><span class="k">CNSA 1.0 <button type="button" class="hover-help" data-tip="${tip}" aria-label="Help: ${tip}">?</button></span><span class="v v-prose">${escapeHtml(text)}</span></div>`;
+  const tip = v2 ? "NSA's post-quantum algorithm list for national security systems: ML-DSA-87 for keys and signatures. Checks this file only, not the rest of the chain or the server." : "NSA's algorithm list for national security systems: RSA 3072 or larger, or ECDSA P-384, signed with SHA-384. Most public websites do not need it. Checks this file only, not the rest of the chain or the server. The post-quantum version, CNSA 2.0, needs ML-DSA-87.";
+  return `<div class="val-row"><span class="k">CNSA ${v2 ? '2.0' : '1.0'} <button type="button" class="hover-help" data-tip="${tip}" aria-label="Help: ${tip}">?</button></span><span class="v v-prose">${escapeHtml(text)}</span></div>`;
 }
 
 // ---- Creating EC keys and signing with Web Crypto ----
@@ -3765,6 +4046,11 @@ function sigVerdict(issuerKey, obj, rsaVerify) {
       return issuerKey.curve === 'Ed25519' && forge.pki.ed25519.verify({
         message: toArray(bytes), signature: toArray(bitString(sig)), publicKey: toArray(issuerKey.q)
       });
+    };
+  } else if (name in ML_DSA) {
+    verify = () => {
+      const [body, , sig] = obj.sourceAsn1.value;
+      return issuerKey.curve === name && mlDsaVerify(name, issuerKey.q, forge.asn1.toDer(body).getBytes(), bitString(sig));
     };
   } else return 'unchecked';
   try {
@@ -5116,10 +5402,15 @@ function runHealthChecks(p, now) {
       add('warning', `${c.publicKey.curve} is not supported by browsers`, `${c.publicKey.curve} key — not for public websites`,
         `Chrome and other browsers do not accept ${c.publicKey.curve} server certificates, and public CAs do not issue them. Use P-256 or P-384 unless every client is known to support it.`);
     }
+    const chainPq = needsMlDsa(p.path.certs);
+    if (chainPq) {
+      add('warning', 'Few clients support post-quantum certificates yet', 'Post-quantum certificate — not for public websites yet',
+        'This certificate or its chain uses a post-quantum algorithm. Public CAs do not issue these for websites, and Chrome accepts ML-DSA only from private CAs (version 150 and later). Many other clients cannot connect. Use it only where you have tested every client.');
+    }
     const usage = c.getExtension('keyUsage');
     if (c.publicKey.curve && usage && !usage.digitalSignature) {
       add('critical', 'Key usage does not allow signing', 'Key usage lacks digitalSignature',
-        'A server with an elliptic-curve key signs every TLS connection, but the Key Usage of this certificate does not include <code>digitalSignature</code>. Clients will reject it.', true);
+        'A server with this type of key signs every TLS connection, but the Key Usage of this certificate does not include <code>digitalSignature</code>. Clients will reject it.', true);
     }
 
     // NAMES
@@ -5673,6 +5964,8 @@ function checkPlatformCompatibility(cert, p, health) {
 
   const curve = cert.publicKey.curve;
   const oddCurve = curve === 'P-521' || curve === 'Ed25519';
+  const pq = needsMlDsa(p.path.certs);
+  const pqTest = { level: 'warn', text: 'Post-quantum certificates may not be accepted; test it first' };
 
   const make = (name, sub, icon, tests) => ({
     name, sub, icon, issues: [...shared, ...tests.filter(t => t[0]).map(t => t[1])]
@@ -5684,6 +5977,7 @@ function checkPlatformCompatibility(cert, p, health) {
       [sigAlg.includes('sha1'), { level: 'fail', text: 'SHA-1 signature is rejected' }],
       [keyBits && keyBits < 2048, { ...smallKey, level: 'fail' }],
       [!hasSan, { level: 'fail', text: 'No hostname in the SAN; browsers ignore the CN' }],
+      [pq, { level: 'warn', text: 'Chrome 150+ accepts ML-DSA only from private CAs; test other browsers' }],
       [oddCurve, { level: 'fail', text: `Chrome does not accept ${curve} server certificates` }],
       [weakInt, weakChain],
       [weakKeyInChain, { level: 'fail', text: 'Chain contains a key below 2048 bits' }],
@@ -5693,6 +5987,7 @@ function checkPlatformCompatibility(cert, p, health) {
     make('Apple / iOS / macOS', 'iOS 13+, macOS 10.15+', '🍎', [
       [/sha1|md5/.test(sigAlg), { level: 'fail', text: 'SHA-1/MD5 signatures are rejected' }],
       [keyBits && keyBits < 2048, { level: 'fail', text: 'Requires RSA keys of at least 2048 bits' }],
+      [pq, pqTest],
       [curve === 'Ed25519', { level: 'fail', text: 'Ed25519 server certificates are not supported' }],
       [!hasSan, { level: 'fail', text: 'Requires a hostname in the SAN, ignores the CN' }],
       [life > 825 && notBefore >= new Date('2019-07-01'), { level: 'fail', text: 'Validity over 825 days is rejected' }],
@@ -5704,12 +5999,14 @@ function checkPlatformCompatibility(cert, p, health) {
       [sigAlg.includes('md5'), md5],
       [sigAlg.includes('sha1'), { level: 'fail', text: 'Android 10+ rejects SHA-1 signatures' }],
       [keyBits && keyBits < 2048, smallKey],
+      [pq, pqTest],
       [oddCurve, { level: 'warn', text: `${curve} may not be accepted; test it first` }],
       [!hasSan, { level: 'fail', text: 'Android 9+ ignores the CN' }]
     ]),
     make('Java / JVM', 'Java 8, 11, 17, 21', '☕', [
       [sigAlg.includes('md5'), { level: 'fail', text: 'MD5 signatures are disabled by default' }],
       [sigAlg.includes('sha1') || weakInt, { level: 'warn', text: 'SHA-1 is disabled for TLS servers that chain to a built-in root' }],
+      [pq, pqTest],
       [curve === 'Ed25519', { level: 'warn', text: 'Ed25519 needs Java 15 or later' }],
       [keyBits && keyBits < 1024, { level: 'fail', text: 'RSA keys below 1024 bits are disabled' }],
       [keyBits >= 1024 && keyBits < 2048, smallKey]
@@ -5717,6 +6014,7 @@ function checkPlatformCompatibility(cert, p, health) {
     make('Windows / .NET', 'Windows 10+, Server 2016+', '🪟', [
       [sigAlg.includes('md5'), md5],
       [sigAlg.includes('sha1'), { level: 'warn', text: 'SHA-1 is rejected for publicly trusted chains' }],
+      [pq, pqTest],
       [curve === 'Ed25519', { level: 'fail', text: 'Windows TLS does not support Ed25519 certificates' }],
       [curve === 'P-521', { level: 'warn', text: 'P-521 may be disabled; test it first' }],
       [keyBits && keyBits < 1024, { level: 'fail', text: 'Key is too small' }],
@@ -5724,8 +6022,9 @@ function checkPlatformCompatibility(cert, p, health) {
     ]),
     make('Legacy Systems', 'Java 7, Android 6-, IE11, OpenSSL <1.0.2', '🗄️', [
       [keyBits > 4096, { level: 'warn', text: 'Keys over 4096 bits may not be supported' }],
+      [pq, { level: 'fail', text: 'Post-quantum certificates are not supported' }],
       [curve === 'Ed25519', { level: 'fail', text: 'Ed25519 is not supported' }],
-      [curve && curve !== 'Ed25519', { level: 'warn', text: 'Very old clients may support only RSA certificates' }],
+      [EC_CURVES[curve], { level: 'warn', text: 'Very old clients may support only RSA certificates' }],
       [sigAlg.includes('pss'), { level: 'fail', text: 'RSASSA-PSS signatures are not supported' }]
     ])
   ];
@@ -5982,7 +6281,7 @@ function buildCertSection(cert, chain) {
     <div class="val-section">
       <div class="sec-head"><h3>Crypto</h3><button type="button" class="hover-help" data-tip="The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.)." aria-label="Help: The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.).">?</button></div>
       <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(cert.publicKey)}</span></div>
-      <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
+      ${quantumRow(cert)}
       ${cnsaRow(cert)}
       <div class="val-row"><span class="k">Sig Algorithm</span><span class="v">${escapeHtml(sigAlgName(cert))}</span></div>
       <div class="val-row"><span class="k">Key Usage <button type="button" class="hover-help" data-tip="Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc." aria-label="Help: Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc.">?</button></span><span class="v">${usage}</span></div>
@@ -6010,7 +6309,7 @@ function buildCSRSection(csr) {
     <div class="val-section">
       <h3>CSR Crypto</h3>
       <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(csr.publicKey)}</span></div>
-      <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
+      ${quantumRow(csr)}
       ${cnsaRow(csr)}
       <div class="val-row"><span class="k">Signature OK</span><span class="v ${sig === 'ok' ? 'ok' : 'err'}">${sig === 'ok' ? 'YES' : sig === 'bad' ? 'NO' : 'NOT CHECKED'}</span></div>
     </div>

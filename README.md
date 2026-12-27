@@ -10,7 +10,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 
 - Reads PEM, DER, PFX/P12, P7B, CSR and private key files
 - Checks signatures, chain, key match, expiry, validity limits and hostnames, and says whether a bundle is safe to deploy
-- Says whether each certificate and CSR meets CNSA 1.0, NSA's interim algorithm list (RSA 3072+ or P-384, with SHA-384)
+- Says whether each certificate and CSR is quantum-safe and meets NSA's algorithm lists: CNSA 1.0 (RSA 3072+ or P-384, with SHA-384) or, for ML-DSA, CNSA 2.0 (ML-DSA-87)
 - Converts between PEM, DER, CRT, PFX, P7B and KEY
 - Generates CSRs and self-signed certificates
 - Compares a renewal with the certificate it replaces
@@ -20,7 +20,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 ## Limits
 
 - Supports RSA, ECDSA (P-256, P-384, P-521) and Ed25519. It generates RSA, P-256 and P-384 keys. Other curves, Ed448 and RSA-PSS keys are refused with a message.
-- No supported key type is quantum-safe. Post-quantum certificates and keys (ML-DSA, SLH-DSA) are recognised by name but cannot be read or checked yet.
+- Reads, checks and matches ML-DSA (post-quantum) certificates, CSRs and keys, but does not generate them. SLH-DSA files are recognised by name only.
 - It works offline, so it cannot check revocation or whether a CA is publicly trusted.
 
 ## Change it
