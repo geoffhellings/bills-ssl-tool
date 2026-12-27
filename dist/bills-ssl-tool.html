@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-1fUoJxhgnn2FSY3Eol/qwOYlKCgz2Ya0ig+aMlYI4/U='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-fnsDoGNPWXullyfc22JUrgLEq35kixub98Ziqj1T9EM='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -1256,6 +1256,14 @@ POSSIBILITY OF SUCH DAMAGES.
   .prefill-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 16px; }
   .prefill-row .btn { width: auto; }
   .prefill-row .key-note { flex: 1 1 240px; overflow-wrap: anywhere; }
+  .list-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+  .list-bar .btn { width: auto; }
+  .list-bar .tool-input { flex: 1 1 240px; width: auto; }
+  .list-table button { all: unset; cursor: pointer; }
+  .list-table button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .list-table summary { cursor: pointer; color: var(--ink-dim); }
+  .list-table .list-sub { color: var(--ink-dim); }
+  .list-table .ok { color: var(--ok); } .list-table .warn { color: var(--warn); } .list-table .err { color: var(--err); }
   .key-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-dim); }
   .panel-num .n {
     color: var(--accent);
@@ -3262,6 +3270,8 @@ POSSIBILITY OF SUCH DAMAGES.
   .compare-drop-text { text-transform: none; letter-spacing: normal; }
   .compare-table td { overflow-wrap: anywhere; min-width: 160px; }
   .compare-table td.match-mark { min-width: 0; }
+  .list-table td { min-width: 110px; }
+  .list-table td:first-child { min-width: 200px; }
 
   @media (max-width: 600px) {
     .sticky-overview { position: static; }
@@ -3663,7 +3673,7 @@ POSSIBILITY OF SUCH DAMAGES.
         <span class="panel-num"><span class="n">03</span> / toolkit</span>
         <h2 class="panel-title">Additional Utilities</h2>
       </div>
-      <div class="tools-sub">6 additional tools · select a tab below to open each one</div>
+      <div class="tools-sub">7 additional tools · select a tab below to open each one</div>
     </div>
 
     <div class="tools-tabs-wrap">
@@ -3688,6 +3698,10 @@ POSSIBILITY OF SUCH DAMAGES.
         <button class="tool-tab" data-tool="compare" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false" tabindex="-1">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           Compare Two Certs
+        </button>
+        <button class="tool-tab" data-tool="certlist" role="tab" id="tab-certlist" aria-controls="panel-certlist" aria-selected="false" tabindex="-1">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+          Cert List
         </button>
         <button class="tool-tab" data-tool="cli-ref" role="tab" id="tab-cli-ref" aria-controls="panel-cli-ref" aria-selected="false" tabindex="-1">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -3920,6 +3934,46 @@ POSSIBILITY OF SUCH DAMAGES.
       <textarea id="compare-paste" aria-label="Second certificate: paste text" autocomplete="off" spellcheck="false" class="tool-input tool-textarea" placeholder="-----BEGIN CERTIFICATE-----&#10;..." style="margin-top: 12px;"></textarea>
       <button class="btn" id="compare-btn" style="margin-top: 16px;">Compare Certificates</button>
       <div id="compare-result" class="tool-result"></div>
+    </div>
+
+    <!-- CERTIFICATE LIST -->
+    <div class="tool-panel" data-tool-panel="certlist" id="panel-certlist" aria-labelledby="tab-certlist" role="tabpanel">
+      <div class="tool-panel-header">
+        <div class="tool-panel-icon">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        </div>
+        <div>
+          <h3 class="tool-panel-name">Certificate List</h3>
+          <div class="tool-panel-name-sub">See what expires first, across many files</div>
+        </div>
+      </div>
+      <div class="tool-desc">Add as many certificate files as you like to list them by expiry date, then save the list as a CSV for Excel or another spreadsheet. Private keys in the files are ignored. This lists dates and details only: to check a chain or key, load the files in the slots above.</div>
+      <div class="field" style="margin-bottom: 12px;">
+        <label for="list-pwd">Password for PFX files (only if you add any)</label>
+        <input type="password" id="list-pwd" class="tool-input" autocomplete="off">
+      </div>
+      <div class="compare-drop" id="list-drop">
+        <input type="file" multiple class="sr-only" aria-label="Certificates to list: choose files" id="list-file-input" accept=".pem,.crt,.cer,.der,.p7b,.p7c,.pfx,.p12,.txt">
+        <div class="compare-drop-text">drop certificate files · click to browse</div>
+      </div>
+      <div class="list-bar">
+        <button class="btn btn-ghost" id="list-add-loaded" disabled>Add certificates loaded above</button>
+        <button class="btn btn-ghost" id="list-clear" disabled>Clear list</button>
+      </div>
+      <p class="key-note" id="list-note" role="status" style="overflow-wrap: anywhere;"></p>
+      <div id="list-problems" style="margin-top: 10px;"></div>
+      <div id="list-output" hidden>
+        <div class="list-bar">
+          <input type="search" id="list-filter" class="tool-input" aria-label="Filter the list" placeholder="Filter by name, issuer or file">
+          <button class="btn" id="list-csv">Download CSV</button>
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Certificate list">
+          <table class="compare-table list-table">
+            <thead><tr id="list-head"></tr></thead>
+            <tbody id="list-body"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
 
     <!-- CLI REFERENCE -->
@@ -4721,6 +4775,7 @@ function invalidateResults() {
   updateCsrKeyNote();
   updateCsrPrefill();
   updateSignCa();
+  updateListButton();
   state.selectedFormat = null;
   document.querySelectorAll('.fmt-btn').forEach(b => { pressOnly(b, false); b.disabled = true; });
   convertBtn.disabled = previewBtn.disabled = $('copy-output-btn').disabled = true;
@@ -7177,6 +7232,7 @@ function enableConversionButtons() {
   updateCsrKeyNote();
   updateCsrPrefill();
   updateSignCa();
+  updateListButton();
   document.querySelectorAll('.fmt-btn').forEach(btn => {
     const f = btn.dataset.format;
     let enabled = false;
@@ -7838,6 +7894,156 @@ $('sign-csr').addEventListener('input', updateSignCsr);
 $('sign-btn').addEventListener('click', signCsr);
 updateSignCa();
 
+// ============= CERTIFICATE LIST =============
+const LIST_MAX = 2000;
+const certList = { rows: new Map(), problems: [], sort: 'expires', down: false, run: 0, queue: Promise.resolve() };
+const LIST_COLUMNS = [
+  ['name', 'Name', r => r.name.toLowerCase()],
+  ['expires', 'Expires', r => r.notAfter.getTime()],
+  ['status', 'Status', r => r.notAfter.getTime()],
+  ['issuer', 'Issuer', r => r.issuer.toLowerCase()],
+  ['key', 'Key', r => r.key],
+  ['file', 'File', r => r.files.join().toLowerCase()]
+];
+// Keeps the text only, so nothing else from the files stays in memory
+function listRow(cert) {
+  const san = cert.getExtension('subjectAltName'), hosts = formHosts(san).hosts;
+  const hex = forge.util.bytesToHex(digest('sha256', A.toDer(forge.pki.certificateToAsn1(cert)).getBytes()));
+  return {
+    id: hex, files: [], ca: isCA(cert), san: san?.altNames?.length ? sanText(san).split(', ') : [],
+    name: fieldText(cert.subject, 'CN') || hosts[0] || nameText(cert.subject),
+    subject: dnText(cert.subject), issuer: nameText(cert.issuer), issuerDn: dnText(cert.issuer),
+    notBefore: cert.validity.notBefore, notAfter: cert.validity.notAfter,
+    key: keyText(cert.publicKey), signature: sigAlgName(cert), serial: cert.serialNumber,
+    sha256: hex.toUpperCase().match(/../g).join(':')
+  };
+}
+// The same limits as the main check
+function listStatus(r, now = new Date()) {
+  const day = 86400000, left = Math.floor((r.notAfter - now) / day), life = (r.notAfter - r.notBefore) / day;
+  const [text, cls] = now > r.notAfter ? ['Expired', 'err']
+    : now < r.notBefore ? ['Not valid yet', 'warn']
+    : left <= Math.min(7, life * 0.08) ? ['Expires very soon', 'err']
+    : left <= Math.min(30, life / 3) ? ['Renewal due', 'warn'] : ['Valid', 'ok'];
+  return { left, text, cls };
+}
+function addToList(cert, file) {
+  const row = listRow(cert), known = certList.rows.get(row.id) || row;
+  if (known === row && certList.rows.size >= LIST_MAX) return false;
+  if (!known.files.includes(file)) known.files.push(file);
+  certList.rows.set(row.id, known);
+  return true;
+}
+function addListFiles(files) {
+  const run = certList.run, pwd = $('list-pwd').value;
+  certList.queue = certList.queue.then(async () => {
+    let i = 0, full = false;
+    for (const file of files) {
+      if (run !== certList.run) return; // cleared meanwhile
+      $('list-note').textContent = `Reading ${++i} of ${files.length} files…`;
+      const problem = text => certList.problems.push(`${file.name}: ${text}`);
+      try {
+        if (file.size > MAX_INPUT_BYTES) { problem('The file is too large.'); continue; }
+        const data = new Uint8Array(await file.arrayBuffer());
+        if (run !== certList.run) return;
+        const text = bytesToText(data);
+        const got = readSlot(text === null ? { text: '', data } : { text, data: null }, pwd);
+        for (const c of got.certs) if (!addToList(c, file.name)) full = true;
+        got.problems.forEach(problem);
+        if (!got.certs.length && !got.problems.length) problem('No certificate in this file.');
+      } catch (e) {
+        console.error(e);
+        problem('Could not be read. If it is a folder, open it and add the files inside.');
+      }
+      if (i % 5 === 0) await new Promise(r => setTimeout(r));
+    }
+    if (full) certList.problems.push(`The list is full: it holds ${LIST_MAX} certificates.`);
+    renderList();
+  });
+  return certList.queue;
+}
+function shownRows() {
+  const words = $('list-filter').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const by = LIST_COLUMNS.find(c => c[0] === certList.sort)[2], sign = certList.down ? -1 : 1;
+  return [...certList.rows.values()]
+    .filter(r => { const all = [r.subject, r.name, r.issuerDn, ...r.san, ...r.files].join('\n').toLowerCase(); return words.every(w => all.includes(w)); })
+    .sort((a, b) => { const x = by(a), y = by(b); return sign * (x < y ? -1 : x > y ? 1 : 0) || a.notAfter - b.notAfter; });
+}
+function renderList() {
+  const total = certList.rows.size, rows = shownRows(), now = new Date();
+  $('list-output').hidden = !total;
+  $('list-clear').disabled = !total && !certList.problems.length;
+  $('list-problems').innerHTML = certList.problems.length
+    ? `<div class="result-banner warn"><div class="result-banner-title">Not everything was read</div><div class="result-banner-body">${certList.problems.slice(0, 50).map(escapeHtml).join('<br>')}${certList.problems.length > 50 ? `<br>and ${certList.problems.length - 50} more` : ''}</div></div>` : '';
+  const count = cls => [...certList.rows.values()].filter(r => cls.includes(listStatus(r, now).text)).length;
+  const expired = count(['Expired']), due = count(['Expires very soon', 'Renewal due']);
+  $('list-note').textContent = !total ? ''
+    : `${total} certificate${total === 1 ? '' : 's'}: ${expired} expired, ${due} due for renewal.${rows.length === total ? '' : ` Showing ${rows.length}.`}`;
+  $('list-csv').textContent = `Download CSV (${rows.length})`;
+  $('list-csv').disabled = !rows.length;
+  $('list-head').innerHTML = LIST_COLUMNS.map(([id, label]) => {
+    const on = certList.sort === id;
+    return `<th scope="col"${on ? ` aria-sort="${certList.down ? 'descending' : 'ascending'}"` : ''}><button type="button" data-sort="${id}">${label}${on ? `<span aria-hidden="true"> ${certList.down ? '↓' : '↑'}</span>` : ''}</button></th>`;
+  }).join('');
+  $('list-body').innerHTML = rows.map(r => {
+    const s = listStatus(r, now);
+    const days = s.left < 0 ? `${-s.left} day${s.left === -1 ? '' : 's'} ago` : `${s.left} day${s.left === 1 ? '' : 's'} left`;
+    return `<tr>
+      <td><strong>${escapeHtml(r.name)}</strong>${r.ca ? ' <span class="list-sub">(CA)</span>' : ''}${r.san.length > 1 ? `<details><summary>${r.san.length} SAN entries</summary>${r.san.map(escapeHtml).join('<br>')}</details>` : ''}</td>
+      <td>${isoDay(r.notAfter)}<br><span class="list-sub">${days}</span></td>
+      <td class="${s.cls}">${s.text}</td>
+      <td>${escapeHtml(r.issuer)}</td>
+      <td>${escapeHtml(r.key)}</td>
+      <td>${r.files.map(escapeHtml).join('<br>')}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="${LIST_COLUMNS.length}">Nothing matches the filter.</td></tr>`;
+}
+// Names in a certificate can be anything, so stop a spreadsheet from running one as a formula
+function csvCell(v) {
+  if (typeof v === 'number') return String(v);
+  const s = /^\s*[=+\-@]/.test(v) || /^[\t\r\n]/.test(v) ? `'${v}` : v;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+function listCsv(rows) {
+  const now = new Date(), time = d => d.toISOString().slice(0, 16).replace('T', ' ');
+  const lines = [['Name', 'Status', 'Days left', 'Expires (UTC)', 'Valid from (UTC)', 'Type', 'SAN', 'Subject', 'Issuer', 'Key', 'Signature', 'Serial (hex)', 'SHA-256 fingerprint', 'File']];
+  for (const r of rows) {
+    const s = listStatus(r, now);
+    // 0x keeps a spreadsheet from turning the serial into a rounded number
+    lines.push([r.name, s.text, s.left, time(r.notAfter), time(r.notBefore), r.ca ? 'CA' : 'Certificate', r.san.join('; '), r.subject, r.issuerDn, r.key, r.signature, `0x${r.serial}`, r.sha256, r.files.join('; ')]);
+  }
+  return '\ufeff' + lines.map(l => l.map(csvCell).join(',') + '\r\n').join('');
+}
+function clearList() {
+  certList.run++;
+  certList.rows.clear();
+  certList.problems = [];
+  $('list-filter').value = $('list-pwd').value = '';
+  renderList();
+}
+function updateListButton() { $('list-add-loaded').disabled = !state.parsed?.chain?.length; }
+wireDrop($('list-drop'), $('list-file-input'), addListFiles, true);
+$('list-add-loaded').addEventListener('click', () => {
+  const full = (state.parsed?.chain || []).filter(c => !addToList(c, 'loaded above')).length;
+  if (full) certList.problems.push(`The list is full: it holds ${LIST_MAX} certificates.`);
+  renderList();
+});
+$('list-clear').addEventListener('click', () => { clearList(); $('list-file-input').focus(); });
+$('list-filter').addEventListener('input', renderList);
+$('list-head').addEventListener('click', e => {
+  const id = e.target.closest('button')?.dataset.sort;
+  if (!id) return;
+  certList.down = certList.sort === id && !certList.down;
+  certList.sort = id;
+  renderList();
+  document.querySelector(`#list-head [data-sort="${id}"]`).focus();
+});
+$('list-csv').addEventListener('click', () => {
+  const rows = shownRows();
+  downloadFile(`certificates-${isoDay(new Date())}.csv`, listCsv(rows), 'text/csv;charset=utf-8');
+  showToast(`Downloaded ${rows.length} certificate${rows.length === 1 ? '' : 's'} as CSV`);
+});
+
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"'`]/g, c => `&#${c.charCodeAt(0)};`);
 }
@@ -7848,7 +8054,11 @@ const compareDropEl = document.querySelector('#panel-compare .compare-drop');
 const compareFileInput = $('compare-file-input');
 const comparePaste = $('compare-paste');
 
-function wireDrop(area, input, load) {
+function wireDrop(area, input, load, many = false) {
+  const take = async list => {
+    const files = [...list];
+    if (files.length) await load(many ? files : files[0]);
+  };
   ['dragenter', 'dragover'].forEach(ev => {
     area.addEventListener(ev, e => { e.preventDefault(); area.classList.add('drag-over'); });
   });
@@ -7856,14 +8066,10 @@ function wireDrop(area, input, load) {
     area.addEventListener(ev, e => { e.preventDefault(); area.classList.remove('drag-over'); });
   });
   area.addEventListener('click', e => { if (e.target !== input) input.click(); });
-  area.addEventListener('drop', async e => {
-    const f = e.dataTransfer.files[0];
-    if (f) await load(f);
-  });
-  input.addEventListener('change', async e => {
-    const f = e.target.files[0];
+  area.addEventListener('drop', e => take(e.dataTransfer.files));
+  input.addEventListener('change', e => {
+    take(e.target.files);
     e.target.value = '';
-    if (f) await load(f);
   });
 }
 wireDrop(compareDropEl, compareFileInput, loadCompareFile);
@@ -8033,6 +8239,7 @@ function clearAll() {
   $('compare-paste').value = '';
   $('sign-csr').value = '';
   updateSignCsr();
+  clearList();
   $('compare-drop-label').textContent = 'drop second cert · click to browse · or paste below';
   compareState.secondCert = null;
   compareState.secondFilename = null;

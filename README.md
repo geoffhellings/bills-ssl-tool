@@ -15,6 +15,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 - Builds ready-to-use server files: `fullchain.pem`, `cert.pem`, `chain.pem` and `combined.pem` (HAProxy), in the right order and without the root
 - Generates CSRs, with a new key or one you already have and names filled in from your current certificate, and self-signed certificates
 - Signs CSRs with your own CA (RSA, ECDSA or Ed25519) to issue server and client certificates
+- Lists the certificates in many files by expiry date, and saves the list as CSV
 - Compares a renewal with the certificate it replaces
 - Shows the matching OpenSSL commands
 - Prints a report
