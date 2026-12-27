@@ -987,6 +987,15 @@
     margin-bottom: 20px;
   }
 
+  .format-heading {
+    margin: 0 0 8px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.15em;
+    color: var(--ink-dim);
+  }
+
   .fmt-btn {
     background: var(--bg);
     border: 1px solid var(--line);
@@ -2911,6 +2920,27 @@
             <span class="fmt-desc">private key only</span>
           </button>
         </div>
+
+        <h3 class="format-heading" id="server-files-heading">Server files</h3>
+        <div class="format-grid" role="group" aria-labelledby="server-files-heading">
+          <button class="fmt-btn" aria-pressed="false" data-format="fullchain" disabled>
+            <span class="fmt-name">fullchain.pem</span>
+            <span class="fmt-desc">your cert + intermediates</span>
+          </button>
+          <button class="fmt-btn" aria-pressed="false" data-format="cert" disabled>
+            <span class="fmt-name">cert.pem</span>
+            <span class="fmt-desc">your cert only</span>
+          </button>
+          <button class="fmt-btn" aria-pressed="false" data-format="chain" disabled>
+            <span class="fmt-name">chain.pem</span>
+            <span class="fmt-desc">intermediates only</span>
+          </button>
+          <button class="fmt-btn" aria-pressed="false" data-format="combined" disabled>
+            <span class="fmt-name">combined.pem</span>
+            <span class="fmt-desc">fullchain + key, HAProxy</span>
+          </button>
+        </div>
+        <p class="key-note">Put in the right order, without the root. For the separate private key, use KEY above.</p>
 
         <div id="format-cli-hint"></div>
 
@@ -5825,7 +5855,7 @@ function buildScenarios(has) {
             <span>privkey.pem ${has.privateKey ? '✓' : '✗'}</span>
             <span>intermediates ${has.intermediates > 0 ? '✓' : '○ recommended'}</span>
           </div>
-          ${verdict(ok, '⚠ Missing required files — see list above.', 'You can deploy this to Nginx now.')}
+          ${verdict(ok, '⚠ Missing required files — see list above.', 'You can deploy this to Nginx now. Use <em>fullchain.pem</em> and <em>KEY</em> above.')}
         `;
       }
     },
@@ -5844,7 +5874,7 @@ function buildScenarios(has) {
             <span>privkey.pem ${has.privateKey ? '✓' : '✗'}</span>
             <span>chain.pem ${has.intermediates > 0 ? '✓' : '○ recommended'}</span>
           </div>
-          ${verdict(ok, '⚠ Missing required files.', 'Ready for Apache.')}
+          ${verdict(ok, '⚠ Missing required files.', 'Ready for Apache. Use <em>cert.pem</em>, <em>chain.pem</em> and <em>KEY</em> above.')}
         `;
       }
     },
@@ -5874,7 +5904,7 @@ function buildScenarios(has) {
             <span>Private key ${has.privateKey ? '✓' : '✗'}</span>
             <span>Certificate chain ${has.intermediates > 0 ? '✓' : '○ recommended for ELB'}</span>
           </div>
-          ${verdict(ok, '⚠ Need cert + key minimum.', 'Use PEM conversion to export each component.')}
+          ${verdict(ok, '⚠ Need cert + key minimum.', 'Use <em>cert.pem</em>, <em>KEY</em> and <em>chain.pem</em> above.')}
         `;
       }
     },
@@ -5902,7 +5932,7 @@ function buildScenarios(has) {
           <div class="files">
             <span>combined.pem ${ok ? '✓ can build' : '✗'}</span>
           </div>
-          ${verdict(ok, '⚠ Need cert + key.', 'Export PEM blocks above and concatenate.')}
+          ${verdict(ok, '⚠ Need cert + key.', 'Use <em>combined.pem</em> above.')}
         `;
       }
     },
@@ -6352,6 +6382,27 @@ function renderError(err) {
 }
 
 // ============= CONVERSION =============
+// The certificates a server sends after its own: the path in order, without the root
+function serverChain(p) {
+  const isRoot = c => dnKey(c.subject) === dnKey(c.issuer) && checkSig(c, c) !== 'bad';
+  return p.path ? p.path.certs.slice(1).filter(c => !isRoot(c)) : [];
+}
+function serverFile(f, p) {
+  const toPem = certs => certs.map(c => forge.pki.certificateToPem(c)).join('');
+  if (f === 'cert') return { output: toPem([p.cert]), detail: '' };
+  if (p.path?.links.some(l => l.sig === 'bad')) {
+    throw new Error('a signature in the chain is not valid, so the file would not work');
+  }
+  const chain = serverChain(p), count = n => `${n} intermediate${n === 1 ? '' : 's'}, no root`;
+  if (f === 'chain') return { output: toPem(chain), detail: ` (${count(chain.length)})` };
+  let output = toPem([p.cert, ...chain]);
+  if (f === 'fullchain') return { output, detail: ` (your certificate + ${count(chain.length)})` };
+  if (!keysMatch(p.cert.publicKey, p.key)) {
+    throw new Error('the private key does not match the certificate, so the file would not work');
+  }
+  return { output: output + keyToPem(p.key), detail: ' (contains your UNENCRYPTED private key)' };
+}
+
 function enableConversionButtons() {
   const p = state.parsed;
   document.querySelectorAll('.fmt-btn').forEach(btn => {
@@ -6361,6 +6412,9 @@ function enableConversionButtons() {
     if (f === 'pfx') enabled = !!(p.cert);  // key optional but recommended
     if (f === 'p7b') enabled = !!(p.cert);
     if (f === 'key') enabled = !!p.key;
+    if (f === 'fullchain' || f === 'cert') enabled = !!p.cert;
+    if (f === 'chain') enabled = serverChain(p).length > 0;
+    if (f === 'combined') enabled = !!(p.cert && p.key);
     btn.disabled = !enabled;
   });
 }
@@ -6397,6 +6451,12 @@ function updateFormatCliHint() {
   if (f === 'pem' || f === 'crt') {
     if (sourceIsPfx) { key = 'pfxToPemCert'; label = 'PFX → PEM (cert) — CLI'; }
     else { key = 'inspectPem'; label = 'Inspect PEM — CLI'; }
+  } else if (f === 'cert') {
+    key = 'inspectPem'; label = 'Inspect the certificate — CLI';
+  } else if (f === 'fullchain' || f === 'chain') {
+    key = 'verifyChain'; label = 'Check the chain — CLI';
+  } else if (f === 'combined') {
+    key = 'matchKey'; label = 'Check that the key matches — CLI';
   } else if (f === 'der') {
     key = 'pemToDer'; label = 'PEM → DER — CLI';
   } else if (f === 'pfx') {
@@ -6488,6 +6548,14 @@ function doConvert(previewOnly) {
       output = keyToPem(p.key, pwd);
       filename = `${baseName}.key`;
       detail = pwd ? ' (encrypted)' : ' (UNENCRYPTED private key)';
+    }
+
+    else if (['fullchain', 'cert', 'chain', 'combined'].includes(f)) {
+      ({ output, detail } = serverFile(f, p));
+      filename = `${f}.pem`;
+      // Without its issuer, a certificate that needs intermediates fails in many clients
+      if (!previewOnly && (f === 'fullchain' || f === 'combined') && p.path?.certs.length === 1 && !p.path.complete
+        && !confirm('No intermediate certificate is loaded, so many clients will not trust this file. Your CA provides the missing certificate.\n\nExport it anyway?')) return;
     }
 
     if (!output || !output.length) throw new Error('nothing to export');
