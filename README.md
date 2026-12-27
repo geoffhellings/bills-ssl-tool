@@ -13,7 +13,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 - Says whether each certificate and CSR is quantum-safe and meets NSA's algorithm lists: CNSA 1.0 (RSA 3072+ or P-384, with SHA-384) or, for ML-DSA, CNSA 2.0 (ML-DSA-87)
 - Converts between PEM, DER, CRT, PFX, P7B and KEY
 - Builds ready-to-use server files: `fullchain.pem`, `cert.pem`, `chain.pem` and `combined.pem` (HAProxy), in the right order and without the root
-- Generates CSRs, with a new key or one you already have, and self-signed certificates
+- Generates CSRs, with a new key or one you already have and names filled in from your current certificate, and self-signed certificates
 - Compares a renewal with the certificate it replaces
 - Shows the matching OpenSSL commands
 - Prints a report

@@ -589,6 +589,9 @@
   }
 
   .val-row .v.v-prose { word-break: normal; overflow-wrap: anywhere; }
+  .prefill-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 16px; }
+  .prefill-row .btn { width: auto; }
+  .prefill-row .key-note { flex: 1 1 240px; overflow-wrap: anywhere; }
   .key-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-dim); }
   .panel-num .n {
     color: var(--accent);
@@ -3063,6 +3066,10 @@
         </div>
       </div>
       <div class="tool-desc">Generate a new private key and CSR entirely in your browser, or make a CSR from a key you already have. The key never leaves your machine. Use the resulting CSR to request a certificate from your CA, and keep the private key safe — you'll need it to deploy the issued cert.</div>
+      <div class="prefill-row">
+        <button class="btn btn-ghost" id="csr-prefill-btn" aria-describedby="csr-prefill-note" disabled>Fill in from my certificate</button>
+        <p class="key-note" id="csr-prefill-note" role="status"></p>
+      </div>
       <div class="form-grid">
         <div class="field">
           <label for="csr-cn">Common Name (CN) <span class="req-mark" aria-hidden="true">*</span></label>
@@ -3987,6 +3994,7 @@ function invalidateResults() {
   const had = !!state.parsed;
   state.parsed = null;
   updateCsrKeyNote();
+  updateCsrPrefill();
   state.selectedFormat = null;
   document.querySelectorAll('.fmt-btn').forEach(b => { pressOnly(b, false); b.disabled = true; });
   convertBtn.disabled = previewBtn.disabled = $('copy-output-btn').disabled = true;
@@ -6435,6 +6443,7 @@ function serverFile(f, p) {
 function enableConversionButtons() {
   const p = state.parsed;
   updateCsrKeyNote();
+  updateCsrPrefill();
   document.querySelectorAll('.fmt-btn').forEach(btn => {
     const f = btn.dataset.format;
     let enabled = false;
@@ -6712,6 +6721,53 @@ function hostnameMatches(hostname, pattern) {
 // ============= CSR GENERATOR =============
 $('csr-gen-btn').addEventListener('click', generateCSR);
 $('csr-keysize').addEventListener('change', updateCsrKeyNote);
+
+// ---- Fill in the CSR form from the loaded certificate ----
+const CSR_FIELDS = { commonName: 'csr-cn', organizationName: 'csr-o', organizationalUnitName: 'csr-ou', countryName: 'csr-c', stateOrProvinceName: 'csr-st', localityName: 'csr-l', emailAddress: 'csr-email' };
+function csrValuesFromCert(cert) {
+  const values = Object.fromEntries([...Object.values(CSR_FIELDS), 'csr-sans'].map(id => [id, '']));
+  const skipped = [], hosts = [];
+  for (const a of cert.subject.attributes) {
+    const id = CSR_FIELDS[a.name], text = attrText(a).trim();
+    if (id && typeof a.value === 'string' && !values[id]) values[id] = text;
+    else if (text) skipped.push(`${a.shortName || a.name || a.type}=${text}`);
+  }
+  for (const a of cert.getExtension('subjectAltName')?.altNames || []) {
+    const raw = a.type === 7 ? a.ip : a.type === 2 ? a.value : null;
+    const host = typeof raw === 'string' ? toAltName(raw) : null;
+    // Take a name only if the form would keep it as it is
+    if (host && (a.type === 7 ? host.type === 7 : host.value === raw.toLowerCase().replace(/\.$/, ''))) hosts.push(host.ip || host.value);
+    else skipped.push(sanText({ altNames: [a] }));
+  }
+  values['csr-sans'] = hosts.join('\n');
+  // Many current certificates have no Common Name, only SAN entries
+  const cnFromSan = !values['csr-cn'] && hosts.find(h => h.length <= 64);
+  if (cnFromSan) values['csr-cn'] = cnFromSan;
+  return { values, hosts, skipped, cnFromSan };
+}
+function updateCsrPrefill() {
+  const cert = state.parsed?.cert;
+  $('csr-prefill-btn').disabled = !cert;
+  $('csr-prefill-note').textContent = cert ? `Copies the names from ${certName(cert)}.`
+    : 'Renewing? Add your current certificate to slot A and press Parse & Validate All, then fill this in from it.';
+}
+function prefillCsr() {
+  const cert = state.parsed?.cert;
+  if (!cert) return;
+  const { values, hosts, skipped, cnFromSan } = csrValuesFromCert(cert);
+  const ids = Object.keys(values);
+  if (ids.some(id => $(id).value.trim() && $(id).value.trim() !== values[id])
+    && !confirm('This replaces what is in the CSR form now.\n\nContinue?')) return;
+  ids.forEach(id => { $(id).value = values[id]; });
+  $('csr-prefill-note').textContent = [
+    `Filled in from ${certName(cert)}, with ${hosts.length} SAN ${hosts.length === 1 ? 'entry' : 'entries'}. Check it before you generate.`,
+    cnFromSan && 'The certificate has no Common Name, so the first suitable SAN entry is used.',
+    skipped.length && `Not copied: ${skipped.join(', ')}.`,
+    `Key Type was not changed; this certificate uses ${keyText(cert.publicKey)}.`
+  ].filter(Boolean).join(' ');
+}
+$('csr-prefill-btn').addEventListener('click', prefillCsr);
+updateCsrPrefill();
 
 function updateCsrKeyNote() {
   const reuse = $('csr-keysize').value === 'loaded', key = state.parsed?.key;
