@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-9hvAidylHQt+nfRVUew8YG42OvOl0lNJskQ0H52SX6Q='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-E15KqitCcuW9IVnZUmUjQJmScFdGfoWa67pfvlZHa7M='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -3808,8 +3808,8 @@ POSSIBILITY OF SUCH DAMAGES.
             <option value="2048">RSA 2048-bit (standard)</option>
             <option value="3072">RSA 3072-bit (stronger, CNSA 1.0)</option>
             <option value="4096">RSA 4096-bit (strongest, slower, CNSA 1.0)</option>
-            <option value="P-256">ECDSA P-256 (small and fast)</option>
-            <option value="P-384">ECDSA P-384 (CNSA 1.0)</option>
+            <option value="P-256">ECDSA P-256 (for older clients; being phased out)</option>
+            <option value="P-384">ECDSA P-384 (small and fast, CNSA 1.0)</option>
             <option value="loaded">Use the private key I loaded</option>
           </select>
           <p class="key-note" id="csr-key-note" aria-live="polite">None of these is quantum-safe.</p>
@@ -3947,7 +3947,7 @@ POSSIBILITY OF SUCH DAMAGES.
           <div class="tool-panel-name-sub">Verify renewals & detect key rotation</div>
         </div>
       </div>
-      <div class="tool-desc">Compare two certificates side-by-side. Useful for verifying that a renewal certificate matches your existing setup — same subject, same SANs, same key (or new key if you rotated). The first cert is the one loaded above in Slot A. Drop the second cert below.</div>
+      <div class="tool-desc">Compare two certificates side-by-side. Useful for verifying that a renewal certificate matches your existing setup — same subject, same SANs, same key (or new key if you rotated). The first cert is the one loaded above in Slot A. Either one can be the new one. Drop the second cert below.</div>
       <div class="compare-drop">
         <input type="file" class="sr-only" aria-label="Second certificate: choose a file" id="compare-file-input" accept=".pem,.crt,.cer,.der">
         <div class="compare-drop-text" id="compare-drop-label">drop second cert · click to browse · or paste below</div>
@@ -5606,6 +5606,12 @@ window.addEventListener('scroll', () => {
 
 // ============= CLI SNIPPET HELPERS =============
 // Get the user's actual filename for a slot if available, else a sensible default
+// How a loaded certificate file is stored, when it is not plain PEM: 'der', 'p7der', 'p7pem' or ''
+function certFileKind(s) {
+  if (s?.text) return /-----BEGIN (PKCS7|CMS)-----/.test(s.text) && !/-----BEGIN (X509 |TRUSTED )?CERTIFICATE-----/.test(s.text) ? 'p7pem' : '';
+  if (!s?.data) return '';
+  try { return A.fromDer(uint8ToBinaryString(s.data)).value[0].type === AT.OID ? 'p7der' : 'der'; } catch (e) { return ''; }
+}
 function cliFilename(slotKey, fallback) {
   // Only plain names go into a command that may be pasted into a shell.
   const name = state.slots[slotKey]?.file?.name;
@@ -5662,9 +5668,19 @@ const CLI_COMMANDS = {
     return `openssl pkcs12 -in ${f} -cacerts -nokeys -out chain.pem`;
   },
   pemToP7b: () => {
-    const c = cliFilename('cert', 'cert.pem');
-    const ch = cliFilename('intermediates', 'chain.pem');
-    return `openssl crl2pkcs7 -nocrl -certfile ${c} -certfile ${ch} -out cert.p7b`;
+    // crl2pkcs7 reads only PEM certificates, and skips anything else without an error
+    const steps = [], files = [];
+    const use = (slot, name) => {
+      const kind = certFileKind(state.slots[slot]), out = `${name}-converted.pem`;
+      if (kind === 'der') steps.push(`openssl x509 -in ${cliFilename(slot, name + '.der')} -inform DER -out ${out}`);
+      else if (kind) steps.push(`openssl pkcs7 -in ${cliFilename(slot, name + '.p7b')} -inform ${kind === 'p7der' ? 'DER' : 'PEM'} -print_certs -out ${out}`);
+      files.push(kind ? out : cliFilename(slot, name + '.pem'));
+    };
+    use('cert', 'cert');
+    // Without a chain file the command would stop, so it is left out when only a certificate is loaded
+    if (slotHasContent('intermediates') || !slotHasContent('cert')) use('intermediates', 'chain');
+    if (steps.length) steps.unshift('# Converts to PEM first, because this command skips other formats');
+    return [...steps, `openssl crl2pkcs7 -nocrl ${files.map(f => `-certfile ${f}`).join(' ')} -out cert.p7b`].join('\n');
   },
   p7bToPem: () => {
     const f = cliFilename('bundle', 'cert.p7b');
@@ -5688,7 +5704,7 @@ const CLI_COMMANDS = {
     return `openssl req -new -key ${f} -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
   generateCsrEc: () => {
-    return `${replaces('new-key.pem')}openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\\n  -keyout new-key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
+    return `${replaces('new-key.pem')}openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \\\n  -keyout new-key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
   generateSelfSigned: () => {
     return `${replaces('new-key.pem')}openssl req -x509 -newkey rsa:2048 -nodes \\\n  -keyout new-key.pem -out new-cert.pem -days 365 \\\n  -subj "/CN=example.com" \\\n  -addext "subjectAltName=DNS:example.com,DNS:localhost,IP:127.0.0.1" \\\n  -addext "basicConstraints=critical,CA:FALSE" \\\n  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \\\n  -addext "extendedKeyUsage=serverAuth"`;
@@ -6247,7 +6263,7 @@ const CLI_REF_CATALOG = [
     { name: 'Generate CSR (basic)', desc: 'Create a new key + CSR for a single domain.', key: 'generateCsr' },
     { name: 'Generate CSR with SANs', desc: 'Create a CSR covering multiple domains.', key: 'generateCsrWithSan' },
     { name: 'Generate CSR from an existing key', desc: 'Create a CSR with a private key you already have.', key: 'generateCsrFromKey' },
-    { name: 'Generate CSR with an elliptic-curve key', desc: 'Same as above with a small, fast ECDSA P-256 key.', key: 'generateCsrEc' },
+    { name: 'Generate CSR with an elliptic-curve key', desc: 'Same as above with a small, fast ECDSA P-384 key.', key: 'generateCsrEc' },
     { name: 'Generate self-signed cert', desc: 'Create a self-signed server cert for dev/internal use.', key: 'generateSelfSigned' },
     { name: 'Generate self-signed CA', desc: 'Create a private root CA that can sign other certs.', key: 'generateSelfSignedCA' },
     { name: 'Sign a CSR with your CA', desc: 'Issue a server certificate from your own CA.', key: 'signCsr' },
@@ -6657,7 +6673,7 @@ function runHealthChecks(p, now) {
     // KEY TYPE
     if (c.publicKey.curve === 'P-521' || c.publicKey.curve === 'Ed25519') {
       add('warning', `${c.publicKey.curve} is not supported by browsers`, `${c.publicKey.curve} key — not for public websites`,
-        `Chrome and other browsers do not accept ${c.publicKey.curve} server certificates, and public CAs do not issue them. Use P-256 or P-384 unless every client is known to support it.`);
+        `Chrome and other browsers do not accept ${c.publicKey.curve} server certificates, and public CAs do not issue them. Use P-384 or RSA unless every client is known to support it.`);
     }
     const chainPq = needsMlDsa(p.path.certs);
     if (chainPq) {
@@ -6692,6 +6708,11 @@ function runHealthChecks(p, now) {
     if (eku && !eku.serverAuth && !eku['2.5.29.37.0']) {
       add('critical', 'Not a server certificate', 'Not allowed for TLS servers',
         'The Extended Key Usage of this certificate does not include <code>serverAuth</code>, so clients will reject it on a TLS server. It may be meant for client authentication, code signing or email.', true);
+    }
+    if (eku?.serverAuth && eku.clientAuth && looksPublic(c)) {
+      const late = c.validity.notBefore >= new Date('2027-03-15');
+      add(late ? 'warning' : 'info', 'Also allows client authentication', 'Public CAs are dropping client authentication',
+        `This certificate can also be used to identify a client (<code>clientAuth</code>). Chrome's rules for public CAs ${late ? 'do not allow that in certificates issued since' : 'end that for certificates issued from'} 15 March 2027. ${late ? 'Ask your CA to check it.' : 'It does not matter for a website. If you use this certificate to log in to other systems, plan to get client certificates from a private CA.'}`);
     }
     if (isCA(c)) {
       add('warning', 'This is a CA certificate', 'CA certificate used as the server certificate',
@@ -6742,7 +6763,7 @@ function runHealthChecks(p, now) {
       }
       if (c.publicKey.curve === 'P-256' && looksPublic(p.cert)) {
         add('warning', `${role} uses a P-256 key`, `${cname}: P-256 CA key is being phased out`,
-          `${bold(cname)} is a CA with a P-256 key. Chrome and Apple plan to stop trusting public CAs like this on 15 March 2027. Ask your CA for a newer chain. Your own certificate may keep using P-256.`);
+          `${bold(cname)} is a CA with a P-256 key. Chrome and Apple plan to stop trusting public CAs like this on 15 March 2027. Ask your CA for a newer chain. Your own certificate's P-256 key is still accepted, but Google urges sites to stop using them. P-384 and RSA are the usual alternatives.`);
       }
       const ku = c.getExtension('keyUsage');
       // Very old roots have no such extension, which clients accept
@@ -7568,7 +7589,7 @@ function buildCertSection(cert, chain) {
       ${cnsaRow(cert)}
       <div class="val-row"><span class="k">Sig Algorithm</span><span class="v">${escapeHtml(sigAlgName(cert))}</span></div>
       <div class="val-row"><span class="k">Key Usage <button type="button" class="hover-help" data-tip="Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc." aria-label="Help: Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc.">?</button></span><span class="v">${usage}</span></div>
-      ${ekuStr ? `<div class="val-row"><span class="k">Ext Key Usage <button type="button" class="hover-help" data-tip="Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping." aria-label="Help: Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping.">?</button></span><span class="v">${ekuStr}</span></div>` : ''}
+      ${ekuStr ? `<div class="val-row"><span class="k">Ext Key Usage <button type="button" class="hover-help" data-tip="Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (client certificates, which public CAs are dropping, so use a private CA), codeSigning, emailProtection, timeStamping." aria-label="Help: Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (client certificates, which public CAs are dropping, so use a private CA), codeSigning, emailProtection, timeStamping.">?</button></span><span class="v">${ekuStr}</span></div>` : ''}
     </div>
     <div class="val-section" style="grid-column:1/-1">
       <div class="sec-head"><h3>Fingerprints</h3><button type="button" class="hover-help" data-tip="Cryptographic hashes of the entire certificate. Used to uniquely identify a specific cert. SHA-256 is current standard; SHA-1 is legacy but still seen; MD5 is broken but shown for legacy compatibility." aria-label="Help: Cryptographic hashes of the entire certificate. Used to uniquely identify a specific cert. SHA-256 is current standard; SHA-1 is legacy but still seen; MD5 is broken but shown for legacy compatibility.">?</button>${cliChip('fingerprintSha256', 'CLI')}</div>
@@ -8909,6 +8930,9 @@ function compareCerts(again) {
 
   // Render table
   const diffs = rows.filter(r => r.a !== r.b);
+  const issued = c => c.validity.notBefore - 0, ends = c => c.validity.notAfter - 0;
+  const newIsA = (issued(cert1) - issued(cert2) || ends(cert1) - ends(cert2)) > 0;
+  let related = false; // same names, so one can replace the other
   let banner;
   if (sameCert(cert1, cert2)) {
     banner = `<div class="result-banner ok"><div class="result-banner-title">✓ Identical certificates</div><div class="result-banner-body">Both certificates have identical subjects, issuers, SANs, keys, and serial numbers. They are the same certificate.</div></div>`;
@@ -8920,15 +8944,17 @@ function compareCerts(again) {
     const sameKey = keysMatch(cert1.publicKey, cert2.publicKey);
 
     const sameIssuer = rows.find(r => r.field === 'Issuer').a === rows.find(r => r.field === 'Issuer').b;
-    const newer = cert2.validity.notAfter > cert1.validity.notAfter;
-    const current = new Date() <= cert2.validity.notAfter;
-
-    if (sameIdentity && differentSerial && !(newer && current)) {
-      banner = `<div class="result-banner warn"><div class="result-banner-title">Same names, but not a renewal</div><div class="result-banner-body">Certificate B covers the same names, but it ${current ? 'does not last longer than certificate A' : 'has already expired'}. You may have loaded the old certificate.</div></div>`;
-    } else if (sameIdentity && differentSerial) {
-      let detail = `Same subject, same SAN coverage, different serial — this looks like a <strong>renewal</strong> of the same certificate.`;
+    const [older, newest] = newIsA ? [cert1, cert2].reverse() : [cert1, cert2];
+    const longer = newest.validity.notAfter > older.validity.notAfter;
+    const current = new Date() <= newest.validity.notAfter;
+    const [newName, oldName] = newIsA ? ['Certificate A', 'certificate B'] : ['Certificate B', 'certificate A'];
+    related = sameIdentity && differentSerial;
+    if (related && !(longer && current)) {
+      banner = `<div class="result-banner warn"><div class="result-banner-title">Same names, but not a renewal</div><div class="result-banner-body">${newName} was issued later, but it ${current ? `does not last longer than ${oldName}` : 'has already expired'}. Check that you have the right files.</div></div>`;
+    } else if (related) {
+      let detail = `Same subject, same SAN coverage, different serial — this looks like a <strong>renewal</strong> of the same certificate. <strong>${newName}</strong> is the new one.`;
       if (sameKey) detail += ` The private key was <strong>reused</strong> (same public key) — your existing <code>.key</code> file still works.`;
-      else detail += ` The private key was <strong>rotated</strong> (new public key) — you'll need a new <code>.key</code> file to deploy this.`;
+      else detail += ` The private key was <strong>rotated</strong> (new public key) — ${newName} needs its own new <code>.key</code> file.`;
       if (!sameIssuer) detail += ` The <strong>issuer is different</strong>, so check that this is the CA you expect and update the intermediates.`;
       banner = `<div class="result-banner ok"><div class="result-banner-title">↻ Renewal detected</div><div class="result-banner-body">${detail}</div></div>`;
     } else {
@@ -8937,7 +8963,7 @@ function compareCerts(again) {
   }
 
   let table = `<div class="table-scroll" tabindex="0" role="region" aria-label="Certificate comparison"><table class="compare-table">
-    <thead><tr><th scope="col">Field</th><th scope="col">Cert A (Slot A)</th><th scope="col">Cert B (new)</th><th scope="col"><span class="sr-only">Result</span></th></tr></thead><tbody>`;
+    <thead><tr><th scope="col">Field</th><th scope="col">Cert A (Slot A${related ? newIsA ? ', new' : ', old' : ''})</th><th scope="col">Cert B${related ? newIsA ? ' (old)' : ' (new)' : ''}</th><th scope="col"><span class="sr-only">Result</span></th></tr></thead><tbody>`;
   for (const r of rows) {
     const same = r.a === r.b;
     table += `<tr class="${same ? 'same' : 'diff'}">
@@ -9000,7 +9026,7 @@ function clearAll() {
   $('compare-paste').value = '';
   $('sign-csr').value = '';
   updateSignCsr();
-  clearList();
+  $('list-pwd').value = '';
   $('compare-drop-label').textContent = 'drop second cert · click to browse · or paste below';
   compareState.secondCert = null;
   compareState.secondFilename = null;
@@ -9008,7 +9034,8 @@ function clearAll() {
 
   updateOverview();
   document.getElementById('overview-jump-validation').style.display = 'none';
-  showToast(unsavedKeys.size ? 'Cleared all slots. Your unsaved generated key was kept.' : 'Cleared all slots');
+  const kept = [unsavedKeys.size && 'unsaved generated key', certList.rows.size && 'Certificate List'].filter(Boolean);
+  showToast(`Cleared all slots${kept.length ? `. Your ${kept.join(' and ')} ${kept.length > 1 ? 'were' : 'was'} kept.` : ''}`);
 }
 </script>
 
