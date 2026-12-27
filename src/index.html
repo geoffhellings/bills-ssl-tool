@@ -588,6 +588,7 @@
     color: var(--ink-dim);
   }
 
+  .val-row .v.v-prose { word-break: normal; overflow-wrap: anywhere; }
   .key-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink-dim); }
   .panel-num .n {
     color: var(--accent);
@@ -3065,10 +3066,10 @@
           <label for="csr-keysize">Key Type</label>
           <select id="csr-keysize" class="tool-input" aria-describedby="csr-key-note">
             <option value="2048">RSA 2048-bit (standard)</option>
-            <option value="3072">RSA 3072-bit (stronger)</option>
-            <option value="4096">RSA 4096-bit (strongest, slower)</option>
+            <option value="3072">RSA 3072-bit (stronger, CNSA 1.0)</option>
+            <option value="4096">RSA 4096-bit (strongest, slower, CNSA 1.0)</option>
             <option value="P-256">ECDSA P-256 (small and fast)</option>
-            <option value="P-384">ECDSA P-384</option>
+            <option value="P-384">ECDSA P-384 (CNSA 1.0)</option>
           </select>
           <p class="key-note" id="csr-key-note">None of these is quantum-safe.</p>
         </div>
@@ -3115,10 +3116,10 @@
           <label for="ss-keysize">Key Type</label>
           <select id="ss-keysize" class="tool-input" aria-describedby="ss-key-note">
             <option value="2048">RSA 2048-bit</option>
-            <option value="3072">RSA 3072-bit</option>
-            <option value="4096">RSA 4096-bit</option>
+            <option value="3072">RSA 3072-bit (CNSA 1.0)</option>
+            <option value="4096">RSA 4096-bit (CNSA 1.0)</option>
             <option value="P-256">ECDSA P-256</option>
-            <option value="P-384">ECDSA P-384</option>
+            <option value="P-384">ECDSA P-384 (CNSA 1.0)</option>
           </select>
           <p class="key-note" id="ss-key-note">None of these is quantum-safe. Prefer a short validity, and plan to replace long-lived CAs.</p>
         </div>
@@ -3565,6 +3566,42 @@ function publicKeyHash(key) {
   return forge.util.bytesToHex(digest('sha256', A.toDer(forge.pki.publicKeyToAsn1(key)).getBytes()));
 }
 
+// ---- CNSA 1.0 (NSA's list for national security systems) ----
+// Requires RSA of at least 3072 bits or ECDSA P-384, signed with SHA-384.
+// Looks only at this file: its key, and the algorithm and size of its signature.
+function cnsaProblems(obj) {
+  const problems = [], key = obj.publicKey;
+  if (key.n) {
+    if (key.n.bitLength() < 3072) problems.push(`RSA key is ${key.n.bitLength()} bits, needs 3072 or more`);
+  } else if (key.curve === 'P-521') problems.push("P-521 key is not in the CNSA 1.0 table, though NSA's December 2026 advisory accepts it");
+  else if (key.curve !== 'P-384') problems.push(`${key.curve} key is not approved`);
+
+  const name = sigAlgName(obj), sig = bitString(obj.sourceAsn1.value[2]);
+  const pssHash = /pss/i.test(name) && (forge.pki.oids[obj.signatureParameters?.hash?.algorithmOid] || 'sha1');
+  const isRsa = pssHash || RSA_SIG.test(name), isEc = /^ecdsa-with-/.test(name);
+  if (!isRsa && !isEc) return [...problems, `${name} signature is not approved`];
+  const hash = (pssHash || name).match(/(md5|sha-?\d+)/i)?.[0].toUpperCase().replace(/^SHA-?/, 'SHA-') || 'unknown hash';
+  if (hash !== 'SHA-384') problems.push(`signed with ${hash}, needs SHA-384`);
+  if (isRsa) {
+    if (sig.length < 384) problems.push(`signed by a ${sig.length * 8}-bit RSA key`);
+  } else {
+    // The two numbers in an ECDSA signature are as long as the signer's curve
+    const bits = Math.max(...A.fromDer(sig).value.map(v => toInt(v.value).toString(2).length));
+    if (bits <= 256) problems.push('signed by a P-256 or smaller key');
+    else if (bits > 384) problems.push('signed by a P-521 key');
+  }
+  return problems;
+}
+function cnsaRow(obj) {
+  let text;
+  try {
+    const problems = cnsaProblems(obj);
+    text = problems.length ? `Not met · ${problems.join('; ')}` : 'Met · interim standard, not quantum-safe';
+  } catch (e) { text = 'Could not be checked'; }
+  const tip = "NSA's algorithm list for national security systems: RSA 3072 or larger, or ECDSA P-384, signed with SHA-384. Most public websites do not need it. Checks this file only, not the rest of the chain or the server. The post-quantum version, CNSA 2.0, needs ML-DSA-87.";
+  return `<div class="val-row"><span class="k">CNSA 1.0 <button type="button" class="hover-help" data-tip="${tip}" aria-label="Help: ${tip}">?</button></span><span class="v v-prose">${escapeHtml(text)}</span></div>`;
+}
+
 // ---- Creating EC keys and signing with Web Crypto ----
 async function newEcKeyPair(curve) {
   if (!window.crypto?.subtle) throw new Error('This browser does not allow elliptic-curve keys on this page. Choose an RSA key, or open the page in a current browser.');
@@ -3575,7 +3612,11 @@ async function newEcKeyPair(curve) {
 }
 // Signs a certificate or CSR that forge has filled in
 async function signObject(obj, keys, isCert) {
-  if (!keys.signer) { obj.sign(keys.privateKey, forge.md.sha256.create()); return; }
+  if (!keys.signer) {
+    const hash = keys.publicKey.n.bitLength() >= 3072 ? 'sha384' : 'sha256';
+    obj.sign(keys.privateKey, forge.md[hash].create());
+    return;
+  }
   const { size, hash } = EC_CURVES[keys.publicKey.curve];
   const oid = Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash);
   obj.signatureOid = oid;
@@ -5942,6 +5983,7 @@ function buildCertSection(cert, chain) {
       <div class="sec-head"><h3>Crypto</h3><button type="button" class="hover-help" data-tip="The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.)." aria-label="Help: The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.).">?</button></div>
       <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(cert.publicKey)}</span></div>
       <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
+      ${cnsaRow(cert)}
       <div class="val-row"><span class="k">Sig Algorithm</span><span class="v">${escapeHtml(sigAlgName(cert))}</span></div>
       <div class="val-row"><span class="k">Key Usage <button type="button" class="hover-help" data-tip="Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc." aria-label="Help: Constrains what this cert's key can do: digitalSignature (TLS handshakes), keyEncipherment (RSA key exchange), keyCertSign (signing other certs — CA only), etc.">?</button></span><span class="v">${usage}</span></div>
       ${ekuStr ? `<div class="val-row"><span class="k">Ext Key Usage <button type="button" class="hover-help" data-tip="Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping." aria-label="Help: Extended Key Usage — high-level purposes: serverAuth (websites), clientAuth (mTLS), codeSigning, emailProtection, timeStamping.">?</button></span><span class="v">${ekuStr}</span></div>` : ''}
@@ -5969,6 +6011,7 @@ function buildCSRSection(csr) {
       <h3>CSR Crypto</h3>
       <div class="val-row"><span class="k">Public Key</span><span class="v">${keyText(csr.publicKey)}</span></div>
       <div class="val-row"><span class="k">Quantum-safe</span><span class="v">No · RSA and elliptic-curve keys are not</span></div>
+      ${cnsaRow(csr)}
       <div class="val-row"><span class="k">Signature OK</span><span class="v ${sig === 'ok' ? 'ok' : 'err'}">${sig === 'ok' ? 'YES' : sig === 'bad' ? 'NO' : 'NOT CHECKED'}</span></div>
     </div>
   `;

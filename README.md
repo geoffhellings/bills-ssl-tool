@@ -10,6 +10,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 
 - Reads PEM, DER, PFX/P12, P7B, CSR and private key files
 - Checks signatures, chain, key match, expiry, validity limits and hostnames, and says whether a bundle is safe to deploy
+- Says whether each certificate and CSR meets CNSA 1.0, NSA's interim algorithm list (RSA 3072+ or P-384, with SHA-384)
 - Converts between PEM, DER, CRT, PFX, P7B and KEY
 - Generates CSRs and self-signed certificates
 - Compares a renewal with the certificate it replaces
