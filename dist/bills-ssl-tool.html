@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-45oIrLE4pmvKmuKg9Kib8J+j+DjCX+q+1OKZMTquiNE='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-1fUoJxhgnn2FSY3Eol/qwOYlKCgz2Ya0ig+aMlYI4/U='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -3663,7 +3663,7 @@ POSSIBILITY OF SUCH DAMAGES.
         <span class="panel-num"><span class="n">03</span> / toolkit</span>
         <h2 class="panel-title">Additional Utilities</h2>
       </div>
-      <div class="tools-sub">5 additional tools · select a tab below to open each one</div>
+      <div class="tools-sub">6 additional tools · select a tab below to open each one</div>
     </div>
 
     <div class="tools-tabs-wrap">
@@ -3680,6 +3680,10 @@ POSSIBILITY OF SUCH DAMAGES.
         <button class="tool-tab" data-tool="selfsign" role="tab" id="tab-selfsign" aria-controls="panel-selfsign" aria-selected="false" tabindex="-1">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 6v6c0 5.5 3.8 10.7 8 12 4.2-1.3 8-6.5 8-12V6l-8-4z"/><path d="M9 12l2 2 4-4"/></svg>
           Self-Signed Cert
+        </button>
+        <button class="tool-tab" data-tool="signcsr" role="tab" id="tab-signcsr" aria-controls="panel-signcsr" aria-selected="false" tabindex="-1">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          Sign CSR
         </button>
         <button class="tool-tab" data-tool="compare" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false" tabindex="-1">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
@@ -3848,6 +3852,53 @@ POSSIBILITY OF SUCH DAMAGES.
       </div>
       <div id="ss-gen-cli-block"></div>
       <div id="ss-gen-result" class="tool-result"></div>
+    </div>
+
+    <!-- SIGN CSR -->
+    <div class="tool-panel" data-tool-panel="signcsr" id="panel-signcsr" aria-labelledby="tab-signcsr" role="tabpanel">
+      <div class="tool-panel-header">
+        <div class="tool-panel-icon">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+        </div>
+        <div>
+          <h3 class="tool-panel-name">Sign a CSR</h3>
+          <div class="tool-panel-name-sub">Issue a certificate from your own CA</div>
+        </div>
+      </div>
+      <div class="tool-desc">Load your CA certificate in slot A and its private key in slot B (or a PFX with both) and press Parse &amp; Validate All, then add the CSR here. The subject and public key come from the CSR; everything else is set by this form. <strong>Only devices that trust your CA will accept the certificate.</strong></div>
+      <p class="key-note" id="sign-ca-note" role="status" style="margin-bottom: 16px;"></p>
+      <div class="compare-drop" id="sign-drop">
+        <input type="file" class="sr-only" aria-label="CSR to sign: choose a file" id="sign-file-input" accept=".csr,.req,.pem,.der,.p10">
+        <div class="compare-drop-text">drop CSR · click to browse · or paste below</div>
+      </div>
+      <textarea id="sign-csr" aria-label="CSR to sign: paste text" aria-describedby="sign-csr-note" autocomplete="off" spellcheck="false" class="tool-input tool-textarea" placeholder="-----BEGIN CERTIFICATE REQUEST-----&#10;..." style="margin-top: 12px;"></textarea>
+      <p class="key-note" id="sign-csr-note" role="status" style="margin: 8px 0 16px; overflow-wrap: anywhere;"></p>
+      <div class="form-grid">
+        <div class="field">
+          <label for="sign-usage">Use</label>
+          <select id="sign-usage" class="tool-input">
+            <option value="server">Server (websites and services)</option>
+            <option value="client">Client (signing in to a server)</option>
+            <option value="both">Server and client</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sign-days">Validity (days)</label>
+          <input type="number" id="sign-days" class="tool-input" value="365" min="1" max="3650">
+        </div>
+        <div class="field field-wide">
+          <label for="sign-sans">Hostnames and IPs to certify (SAN) — one per line</label>
+          <textarea id="sign-sans" class="tool-input tool-textarea" aria-describedby="sign-sans-note" placeholder="intranet.example.com&#10;10.0.0.5"></textarea>
+          <p class="key-note" id="sign-sans-note">Filled in from the CSR. Remove any name the requester should not have.</p>
+        </div>
+      </div>
+      <div style="margin-top: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <button class="btn" id="sign-btn" style="width: auto;">Sign CSR</button>
+        <span style="font-size: 11px; color: var(--ink-dim);">or use OpenSSL directly:</span>
+        <span id="sign-cli-chip"></span>
+      </div>
+      <div id="sign-cli-block"></div>
+      <div id="sign-result" class="tool-result"></div>
     </div>
 
     <!-- COMPARE -->
@@ -4611,27 +4662,37 @@ async function loadedKeyPair(key) {
   return { publicKey, privateKey: key, signer };
 }
 // Signs a certificate or CSR that forge has filled in
-async function signObject(obj, keys, isCert) {
-  if (keys.publicKey.n) {
-    const hash = keys.publicKey.n.bitLength() >= 3072 ? 'sha384' : 'sha256';
+// raw: ASN.1 to use as it is for the issuer, subject and public key of a certificate
+async function signObject(obj, keys, isCert, raw) {
+  const rsa = !!keys.publicKey.n;
+  const { size, hash } = rsa ? { hash: keys.publicKey.n.bitLength() >= 3072 ? 'sha384' : 'sha256' } : EC_CURVES[keys.publicKey.curve] || {};
+  if (rsa && !raw) {
     obj.sign(keys.privateKey, forge.md[hash].create());
     return;
   }
-  const { size, hash } = EC_CURVES[keys.publicKey.curve] || {};
-  const oid = hash ? Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash) : ED25519_OID;
+  const oid = rsa ? forge.pki.oids[`${hash}WithRSAEncryption`]
+    : hash ? Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash) : ED25519_OID;
+  const algorithm = () => der(AT.SEQUENCE, rsa ? [derOid(oid), der(AT.NULL, '')] : [derOid(oid)]); // only RSA takes parameters
   obj.signatureOid = oid;
   if (isCert) obj.siginfo.algorithmOid = oid;
   const body = isCert ? forge.pki.getTBSCertificate(obj) : forge.pki.getCertificationRequestInfo(obj);
-  if (isCert) body.value[2] = der(AT.SEQUENCE, [derOid(oid)]); // these algorithms take no parameters
-  const bytes = toArray(A.toDer(body).getBytes());
-  const finish = sig => { obj.sourceAsn1 = der(AT.SEQUENCE, [body, der(AT.SEQUENCE, [derOid(oid)]), der(AT.BITSTRING, '\0' + sig)]); };
+  if (isCert) body.value[2] = algorithm();
+  if (raw) [body.value[3], body.value[5], body.value[6]] = [raw.issuer, raw.subject, raw.publicKey];
+  const text = A.toDer(body).getBytes(), bytes = toArray(text);
+  const finish = sig => { obj.sourceAsn1 = der(AT.SEQUENCE, [body, algorithm(), der(AT.BITSTRING, '\0' + sig)]); };
+  if (rsa) {
+    const md = forge.md[hash].create();
+    md.update(text);
+    finish(keys.privateKey.sign(md));
+    return;
+  }
   if (!hash) {
     finish(uint8ToBinaryString(forge.pki.ed25519.sign({ message: bytes, privateKey: toArray(keys.privateKey.d) })));
     return;
   }
-  const raw = uint8ToBinaryString(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: hash.replace('sha', 'SHA-') }, keys.signer, bytes)));
+  const rs = uint8ToBinaryString(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: hash.replace('sha', 'SHA-') }, keys.signer, bytes)));
   const int = s => { const h = toInt(s).toString(16), b = forge.util.hexToBytes(h.length % 2 ? '0' + h : h); return der(AT.INTEGER, b.charCodeAt(0) & 0x80 ? '\0' + b : b); };
-  finish(A.toDer(der(AT.SEQUENCE, [int(raw.slice(0, size)), int(raw.slice(size))])).getBytes());
+  finish(A.toDer(der(AT.SEQUENCE, [int(rs.slice(0, size)), int(rs.slice(size))])).getBytes());
 }
 
 // ============= SAFE HELPERS =============
@@ -4659,6 +4720,7 @@ function invalidateResults() {
   state.parsed = null;
   updateCsrKeyNote();
   updateCsrPrefill();
+  updateSignCa();
   state.selectedFormat = null;
   document.querySelectorAll('.fmt-btn').forEach(b => { pressOnly(b, false); b.disabled = true; });
   convertBtn.disabled = previewBtn.disabled = $('copy-output-btn').disabled = true;
@@ -5240,6 +5302,10 @@ const CLI_COMMANDS = {
   generateSelfSignedCA: () => {
     return `openssl req -x509 -newkey rsa:4096 -nodes \\\n  -keyout ca-key.pem -out ca-cert.pem -days 3650 \\\n  -subj "/CN=Internal Root CA/O=Your Org" \\\n  -addext "basicConstraints=critical,CA:TRUE" \\\n  -addext "keyUsage=critical,keyCertSign,cRLSign"`;
   },
+  signCsr: () => {
+    const ca = cliFilename('cert', 'ca-cert.pem'), key = cliFilename('key', 'ca-key.pem');
+    return `# Put the names you approve in the subjectAltName line\nprintf 'basicConstraints=critical,CA:FALSE\\nkeyUsage=critical,digitalSignature\\nextendedKeyUsage=serverAuth\\nsubjectAltName=DNS:example.com\\n' > server.ext\nopenssl x509 -req -in request.csr -CA ${ca} -CAkey ${key} \\\n  -CAcreateserial -days 365 -sha256 -extfile server.ext -out signed.crt`;
+  },
   fingerprintSha256: () => {
     const f = cliFilename('cert', 'cert.pem');
     return `openssl x509 -in ${f} -noout -fingerprint -sha256`;
@@ -5703,6 +5769,7 @@ function setToolCliChip(chipId, blockId, key, label) {
 function initToolCliChips() {
   const set = setToolCliChip;
   set('csr-gen-cli-chip', 'csr-gen-cli-block', 'generateCsrWithSan', 'Generate CSR with SAN');
+  set('sign-cli-chip', 'sign-cli-block', 'signCsr', 'Sign CSR');
   set('ss-gen-cli-chip', 'ss-gen-cli-block', 'generateSelfSigned', 'Generate self-signed cert');
   set('hostname-cli-chip-1', 'hostname-cli-block-1', 'showSan', 'Show SAN entries');
   set('hostname-cli-chip-2', 'hostname-cli-block-2', 'liveServer', 'Fetch from live server');
@@ -5738,6 +5805,7 @@ const CLI_REF_CATALOG = [
     { name: 'Generate CSR with an elliptic-curve key', desc: 'Same as above with a small, fast ECDSA P-256 key.', key: 'generateCsrEc' },
     { name: 'Generate self-signed cert', desc: 'Create a self-signed server cert for dev/internal use.', key: 'generateSelfSigned' },
     { name: 'Generate self-signed CA', desc: 'Create a private root CA that can sign other certs.', key: 'generateSelfSignedCA' },
+    { name: 'Sign a CSR with your CA', desc: 'Issue a server certificate from your own CA.', key: 'signCsr' },
   ]},
   { section: 'Verify & validate', items: [
     { name: 'Verify chain against root', desc: 'Walk the cert chain and verify trust to a root.', key: 'verifyChain' },
@@ -7108,6 +7176,7 @@ function enableConversionButtons() {
   const p = state.parsed;
   updateCsrKeyNote();
   updateCsrPrefill();
+  updateSignCa();
   document.querySelectorAll('.fmt-btn').forEach(btn => {
     const f = btn.dataset.format;
     let enabled = false;
@@ -7388,6 +7457,18 @@ $('csr-keysize').addEventListener('change', updateCsrKeyNote);
 
 // ---- Fill in the CSR form from the loaded certificate ----
 const CSR_FIELDS = { commonName: 'csr-cn', organizationName: 'csr-o', organizationalUnitName: 'csr-ou', countryName: 'csr-c', stateOrProvinceName: 'csr-st', localityName: 'csr-l', emailAddress: 'csr-email' };
+// SAN entries a form can hold, and the ones it cannot
+function formHosts(ext) {
+  const hosts = [], skipped = [];
+  for (const a of ext?.altNames || []) {
+    const raw = a.type === 7 ? a.ip : a.type === 2 ? a.value : null;
+    const host = typeof raw === 'string' ? toAltName(raw) : null;
+    // Take a name only if the form would keep it as it is
+    if (host && (a.type === 7 ? host.type === 7 : host.value === raw.toLowerCase().replace(/\.$/, ''))) hosts.push(host.ip || host.value);
+    else skipped.push(sanText({ altNames: [a] }));
+  }
+  return { hosts, skipped };
+}
 function csrValuesFromCert(cert) {
   const values = Object.fromEntries([...Object.values(CSR_FIELDS), 'csr-sans'].map(id => [id, '']));
   const skipped = [], hosts = [];
@@ -7396,13 +7477,9 @@ function csrValuesFromCert(cert) {
     if (id && typeof a.value === 'string' && !values[id]) values[id] = text;
     else if (text) skipped.push(`${a.shortName || a.name || a.type}=${text}`);
   }
-  for (const a of cert.getExtension('subjectAltName')?.altNames || []) {
-    const raw = a.type === 7 ? a.ip : a.type === 2 ? a.value : null;
-    const host = typeof raw === 'string' ? toAltName(raw) : null;
-    // Take a name only if the form would keep it as it is
-    if (host && (a.type === 7 ? host.type === 7 : host.value === raw.toLowerCase().replace(/\.$/, ''))) hosts.push(host.ip || host.value);
-    else skipped.push(sanText({ altNames: [a] }));
-  }
+  const san = formHosts(cert.getExtension('subjectAltName'));
+  hosts.push(...san.hosts);
+  skipped.push(...san.skipped);
   values['csr-sans'] = hosts.join('\n');
   // Many current certificates have no Common Name, only SAN entries
   const cnFromSan = !values['csr-cn'] && hosts.find(h => h.length <= 64);
@@ -7555,7 +7632,7 @@ async function generateSelfSigned() {
     const safeName = safeFileName(cn);
 
     const message = isCaType
-      ? `Self-signed <strong>CA certificate</strong> generated. Use the .key to sign other certificates (for example with OpenSSL). Distribute the .crt to clients' trust stores so certs signed by this CA are trusted. <strong>Download the .key now</strong>: it cannot be recovered after you close this page.`
+      ? `Self-signed <strong>CA certificate</strong> generated. Use the .key to sign other certificates (load both files above and use the Sign CSR tool). Distribute the .crt to clients' trust stores so certs signed by this CA are trusted. <strong>Download the .key now</strong>: it cannot be recovered after you close this page.`
       : `Self-signed certificate generated, valid for ${days} days. Configure your server with both files, and <strong>download the .key now</strong>: it cannot be recovered after you close this page. <strong>Clients will see security warnings</strong> unless you add this cert to their trust store. <strong>Do not use on the public internet</strong> — for dev/internal only.`;
 
     renderGenResult(result, [
@@ -7622,32 +7699,175 @@ function renderGenResult(container, files, message) {
   });
 }
 
+// ============= SIGN A CSR =============
+// The loaded CA certificate and its key, or why they cannot be used
+function loadedCa() {
+  const p = state.parsed, key = p?.key;
+  const cas = p ? [...new Set([p.cert, ...p.chain])].filter(c => c && isCA(c)) : [];
+  const ca = cas.find(c => key && keysMatch(c.publicKey, key)) || (p?.cert && isCA(p.cert) ? p.cert : cas[0]);
+  const fail = problem => ({ problem });
+  if (!p?.cert) return fail('No CA is loaded. Add your CA certificate to slot A and its key to slot B, then press Parse & Validate All.');
+  if (!ca) return fail(`${certName(p.cert)} is not a CA certificate, so it cannot sign others.`);
+  const name = certName(ca), now = new Date(), usage = ca.getExtension('keyUsage');
+  if (!key) return fail(`The private key for ${name} is not loaded. Add it to slot B and press Parse & Validate All.`);
+  if (!keysMatch(ca.publicKey, key)) return fail(`The loaded private key does not belong to ${name}.`);
+  if (usage && !usage.keyCertSign) return fail(`${name} is not allowed to sign certificates (its key usage has no Certificate Sign).`);
+  if (now > ca.validity.notAfter) return fail(`${name} expired on ${isoDay(ca.validity.notAfter)}.`);
+  if (now < ca.validity.notBefore) return fail(`${name} is not valid until ${isoDay(ca.validity.notBefore)}.`);
+  if (key.n && key.n.bitLength() < 2048) return fail(`The CA key is only ${key.n.bitLength()} bits, which is too weak to sign with.`);
+  if (key.curve in ML_DSA) return fail(`The CA key is ${key.curve}. This tool can read ML-DSA keys but cannot sign with them.`);
+  return { ca, key, name };
+}
+function isoDay(d) { return d.toISOString().slice(0, 10); }
+function readSignCsr() {
+  const text = $('sign-csr').value.trim();
+  if (!text) return { problem: 'Add the CSR to sign.' };
+  const got = readSlot({ text, data: null }, '');
+  if (!got.csrs.length) return { problem: got.problems[0] || 'No CSR found in this text.' };
+  if (got.csrs.length > 1) return { problem: 'There is more than one CSR in this text. Sign them one at a time.' };
+  const csr = got.csrs[0], sig = checkCsr(csr);
+  if (sig === 'bad') return { problem: 'The CSR signature is not valid. The file was changed, or the requester does not have the key.' };
+  if (sig !== 'ok') return { problem: 'The CSR signature uses an algorithm this tool cannot check, so it will not be signed.' };
+  if (csr.publicKey.n && csr.publicKey.n.bitLength() < 2048) return { problem: `The CSR key is only ${csr.publicKey.n.bitLength()} bits. Ask for a new CSR with at least 2048.` };
+  return { csr };
+}
+function updateSignCa() {
+  const { problem, ca, key, name } = loadedCa();
+  $('sign-ca-note').textContent = problem || `Will sign with ${name} (${keyText(key)}, valid until ${isoDay(ca.validity.notAfter)}).`;
+}
+function updateSignCsr() {
+  const note = $('sign-csr-note'), { csr, problem } = readSignCsr();
+  if (!csr) {
+    note.textContent = $('sign-csr').value.trim() ? problem : '';
+    $('sign-sans').value = '';
+    return;
+  }
+  const { hosts, skipped } = formHosts(csrSans(csr));
+  const cn = toAltName(fieldText(csr.subject, 'CN'));
+  const fromCn = !csrSans(csr) && cn;
+  if (fromCn) hosts.push(cn.ip || cn.value);
+  $('sign-sans').value = hosts.join('\n');
+  const wantsCa = csr.getAttribute({ name: 'extensionRequest' })?.extensions?.some(e => e.name === 'basicConstraints' && e.cA);
+  note.textContent = [
+    `CSR for ${dnText(csr.subject) || 'no subject'} (${keyText(csr.publicKey)}), signature valid.`,
+    fromCn && 'It has no SAN, so the Common Name is used.',
+    skipped.length && `Not copied: ${skipped.join(', ')}.`,
+    wantsCa && 'It asks to be a CA. That will not be granted.'
+  ].filter(Boolean).join(' ');
+}
+async function signCsr() {
+  const result = $('sign-result'), btn = $('sign-btn');
+  btn.disabled = true;
+  try {
+    const { ca, key, name, problem } = loadedCa();
+    if (problem) throw new Error(problem);
+    const { csr, problem: csrProblem } = readSignCsr();
+    if (csrProblem) throw new Error(csrProblem);
+    if (keysMatch(csr.publicKey, key)) throw new Error('This CSR was made with the CA\'s own key. Every certificate needs a key of its own.');
+    const usage = $('sign-usage').value, server = usage !== 'client';
+    const { altNames } = readNames('', $('sign-sans').value, false);
+    if (server && !altNames.length) throw new Error('Enter at least one hostname or IP address. Browsers reject server certificates without one.');
+    const hasSubject = csr.subject.attributes.length > 0;
+    if (!hasSubject && !altNames.length) throw new Error('The CSR has no subject, so enter at least one hostname or IP address.');
+    const days = Number($('sign-days').value);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Validity must be a whole number from 1 to 3650 days.');
+
+    const body = c => c.sourceAsn1.value[0].value;
+    const caBody = body(ca), [, subject, publicKey] = body(csr);
+    const keyId = spki => digest('sha1', bitString(spki.value[1]));
+    const caAt = caBody[0].tagClass === forge.asn1.Class.CONTEXT_SPECIFIC ? 5 : 4; // the version field is optional
+    const caKeyId = ca.getExtension('subjectKeyIdentifier')?.subjectKeyIdentifier;
+
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = csr.publicKey;
+    cert.serialNumber = '01' + forge.util.bytesToHex(forge.random.getBytesSync(15));
+    const now = new Date(), wanted = new Date(now.getTime() + days * 86400000);
+    const capped = wanted > ca.validity.notAfter;
+    cert.validity.notBefore = now;
+    cert.validity.notAfter = capped ? ca.validity.notAfter : wanted;
+    cert.generateSubjectKeyIdentifier = () => forge.util.createBuffer(keyId(publicKey));
+    const extensions = [
+      { name: 'basicConstraints', cA: false, critical: true },
+      { name: 'keyUsage', digitalSignature: true, keyEncipherment: !!csr.publicKey.n && server, critical: true },
+      { name: 'extKeyUsage', serverAuth: server, clientAuth: usage !== 'server' }
+    ];
+    if (altNames.length) extensions.push({ name: 'subjectAltName', altNames, critical: !hasSubject });
+    extensions.push({ name: 'subjectKeyIdentifier' },
+      { name: 'authorityKeyIdentifier', keyIdentifier: caKeyId ? forge.util.hexToBytes(caKeyId) : keyId(caBody[caAt + 1]) });
+    cert.setExtensions(extensions);
+    await signObject(cert, await loadedKeyPair(key), true, { issuer: caBody[caAt], subject, publicKey });
+
+    // Read the result back before calling it a success
+    const certPem = forge.pki.certificateToPem(cert), back = certFromDer(pemBody(certPem));
+    if (checkSig(ca, back) !== 'ok' || !keysMatch(back.publicKey, csr.publicKey) || dnKey(back.issuer) !== dnKey(ca.subject)
+      || dnKey(back.subject) !== dnKey(csr.subject) || (back.getExtension('subjectAltName')?.altNames?.length || 0) !== altNames.length) {
+      throw new Error('The signed certificate did not pass its own check.');
+    }
+    const label = altNames[0]?.ip || altNames[0]?.value;
+    const safeName = safeFileName(fieldText(csr.subject, 'CN') || label);
+    const until = isoDay(back.validity.notAfter);
+    const files = [{ name: `${safeName}.crt`, content: certPem, label: 'Signed certificate', meta: `${keyText(back.publicKey)} · until ${until}` }];
+    const isRoot = dnKey(ca.subject) === dnKey(ca.issuer);
+    if (!isRoot) {
+      const p = state.parsed, above = p.path?.certs[0] === ca ? serverChain(p) : [];
+      files.push({ name: `${safeName}-fullchain.pem`, content: [back, ca, ...above].map(c => forge.pki.certificateToPem(c)).join(''), label: 'Certificate + intermediates', meta: 'for servers such as Nginx' });
+    }
+    renderGenResult(result, files, [
+      `Signed by <strong>${escapeHtml(name)}</strong> for <strong>${escapeHtml(altNames.map(a => a.ip || a.value).join(', ') || dnText(csr.subject))}</strong>, valid until <strong>${until}</strong>.`,
+      capped && 'That is when your CA expires, so the validity was shortened to match.',
+      server && (back.validity.notAfter - back.validity.notBefore) > 825 * 86400000 && '<strong>Apple devices reject server certificates valid for more than 825 days.</strong>',
+      ca.getExtension({ id: '2.5.29.30' }) && 'Your CA limits which names it may certify. This tool does not check that limit, so test the certificate before using it.',
+      'Send it to whoever made the CSR; they already have the private key. Devices must trust your root CA to accept it.'
+    ].filter(Boolean).join(' '));
+  } catch (err) {
+    console.error(err);
+    result.innerHTML = `<div class="result-banner err"><div class="result-banner-title">Nothing signed</div><div class="result-banner-body">${escapeHtml(err.message)}</div></div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function loadSignFile(file) {
+  if (file.size > MAX_INPUT_BYTES) { showToast('That file is too large', 'err'); return; }
+  const data = new Uint8Array(await file.arrayBuffer()), text = bytesToText(data);
+  const csr = text === null ? readSlot({ text: '', data }, '').csrs[0] : null;
+  if (text === null && !csr) { showToast('No CSR found in that file', 'err'); return; }
+  $('sign-csr').value = csr ? forge.pki.certificationRequestToPem(csr) : text;
+  updateSignCsr();
+}
+$('sign-csr').addEventListener('input', updateSignCsr);
+$('sign-btn').addEventListener('click', signCsr);
+updateSignCa();
+
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"'`]/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 // ============= COMPARE =============
 const compareState = { secondCert: null, secondFilename: null };
-const compareDropEl = document.querySelector('.compare-drop');
+const compareDropEl = document.querySelector('#panel-compare .compare-drop');
 const compareFileInput = $('compare-file-input');
 const comparePaste = $('compare-paste');
 
-['dragenter', 'dragover'].forEach(ev => {
-  compareDropEl.addEventListener(ev, e => { e.preventDefault(); compareDropEl.classList.add('drag-over'); });
-});
-['dragleave', 'drop'].forEach(ev => {
-  compareDropEl.addEventListener(ev, e => { e.preventDefault(); compareDropEl.classList.remove('drag-over'); });
-});
-compareDropEl.addEventListener('click', e => { if (e.target !== compareFileInput) compareFileInput.click(); });
-compareDropEl.addEventListener('drop', async e => {
-  const f = e.dataTransfer.files[0];
-  if (f) await loadCompareFile(f);
-});
-compareFileInput.addEventListener('change', async e => {
-  const f = e.target.files[0];
-  e.target.value = '';
-  if (f) await loadCompareFile(f);
-});
+function wireDrop(area, input, load) {
+  ['dragenter', 'dragover'].forEach(ev => {
+    area.addEventListener(ev, e => { e.preventDefault(); area.classList.add('drag-over'); });
+  });
+  ['dragleave', 'drop'].forEach(ev => {
+    area.addEventListener(ev, e => { e.preventDefault(); area.classList.remove('drag-over'); });
+  });
+  area.addEventListener('click', e => { if (e.target !== input) input.click(); });
+  area.addEventListener('drop', async e => {
+    const f = e.dataTransfer.files[0];
+    if (f) await load(f);
+  });
+  input.addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) await load(f);
+  });
+}
+wireDrop(compareDropEl, compareFileInput, loadCompareFile);
+wireDrop($('sign-drop'), $('sign-file-input'), loadSignFile);
 
 async function loadCompareFile(file) {
   if (file.size > MAX_INPUT_BYTES) { showToast('That file is too large', 'err'); return; }
@@ -7811,6 +8031,8 @@ function clearAll() {
   });
   $('hostname-input').value = '';
   $('compare-paste').value = '';
+  $('sign-csr').value = '';
+  updateSignCsr();
   $('compare-drop-label').textContent = 'drop second cert · click to browse · or paste below';
   compareState.secondCert = null;
   compareState.secondFilename = null;
