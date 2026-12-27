@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Kept byte for byte: the security policy depends on it
+dist/* -text
+vendor/* -text

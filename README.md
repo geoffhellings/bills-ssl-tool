@@ -1,1 +1,39 @@
-# bills-ssl-tool
+# Bill's SSL Tool
+
+A single web page for inspecting, checking and converting SSL/TLS certificates. It runs entirely in your browser: no install, no server, and nothing you load leaves your computer.
+
+## Use it
+
+Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a browser. It works offline.
+
+## What it does
+
+- Reads PEM, DER, PFX/P12, P7B, CSR and private key files
+- Checks signatures, chain, key match, expiry, validity limits and hostnames, and says whether a bundle is safe to deploy
+- Converts between PEM, DER, CRT, PFX, P7B and KEY
+- Generates CSRs and self-signed certificates
+- Compares a renewal with the certificate it replaces
+- Shows the matching OpenSSL commands
+- Prints a report
+
+## Limits
+
+- RSA only. Elliptic-curve certificates and keys are recognised but cannot be read yet.
+- It works offline, so it cannot check revocation or whether a CA is publicly trusted.
+
+## Change it
+
+Edit `src/index.html`, then build with Python 3 (no packages needed):
+
+```
+python build.py
+```
+
+The build adds the fonts and node-forge, plus a security policy that lets only the page's own two scripts run and blocks all network access. Don't edit the file in `dist` by hand: a changed script no longer matches the policy and the browser will refuse to run it.
+
+## Licenses
+
+This project is under the [MIT License](LICENSE). It includes:
+
+- [node-forge](https://github.com/digitalbazaar/forge) 1.4.6, under the BSD 3-Clause License or GPL 2.0 ([text](vendor/forge-LICENSE))
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [Fraunces](https://github.com/undercasetype/Fraunces), under the [SIL Open Font License 1.1](https://openfontlicense.org)
