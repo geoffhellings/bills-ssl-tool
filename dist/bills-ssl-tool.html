@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-lsyoTCZihUtt6pnePO1lYgjzk73vxrbzwTlCZKv2pfY='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-XVtIAQ6+5ZgRYrqgIusfhONCbYDw2iioPoZewDhF38E='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -3723,10 +3723,10 @@ POSSIBILITY OF SUCH DAMAGES.
         </div>
         <div>
           <h3 class="tool-panel-name">Generate CSR</h3>
-          <div class="tool-panel-name-sub">Create a new key + CSR for your CA</div>
+          <div class="tool-panel-name-sub">Create a CSR for your CA, with a new or existing key</div>
         </div>
       </div>
-      <div class="tool-desc">Generate a new private key and CSR entirely in your browser. The key never leaves your machine. Use the resulting CSR to request a certificate from your CA, and keep the private key safe — you'll need it to deploy the issued cert.</div>
+      <div class="tool-desc">Generate a new private key and CSR entirely in your browser, or make a CSR from a key you already have. The key never leaves your machine. Use the resulting CSR to request a certificate from your CA, and keep the private key safe — you'll need it to deploy the issued cert.</div>
       <div class="form-grid">
         <div class="field">
           <label for="csr-cn">Common Name (CN) <span class="req-mark" aria-hidden="true">*</span></label>
@@ -3764,8 +3764,9 @@ POSSIBILITY OF SUCH DAMAGES.
             <option value="4096">RSA 4096-bit (strongest, slower, CNSA 1.0)</option>
             <option value="P-256">ECDSA P-256 (small and fast)</option>
             <option value="P-384">ECDSA P-384 (CNSA 1.0)</option>
+            <option value="loaded">Use the private key I loaded</option>
           </select>
-          <p class="key-note" id="csr-key-note">None of these is quantum-safe.</p>
+          <p class="key-note" id="csr-key-note" aria-live="polite">None of these is quantum-safe.</p>
         </div>
         <div class="field field-wide">
           <label for="csr-sans">Subject Alternative Names (SAN) — one per line</label>
@@ -4585,24 +4586,45 @@ async function newEcKeyPair(curve) {
   const key = readEcPrivateKey(A.fromDer(uint8ToBinaryString(pkcs8)));
   return { publicKey: { curve: key.curve, q: key.q }, privateKey: key, signer: pair.privateKey };
 }
+// Why a loaded key cannot sign a CSR here, or '' when it can
+function csrKeyProblem(key) {
+  if (!key) return 'No private key is loaded. Add it to slot B and press Parse & Validate All first.';
+  if (key.n && key.n.bitLength() < 2048) return `The loaded RSA key is only ${key.n.bitLength()} bits. CAs require at least 2048, so create a new key instead.`;
+  if (key.curve in ML_DSA) return `The loaded key is ${key.curve}. This tool can read ML-DSA keys but cannot sign with them.`;
+  return '';
+}
+async function loadedKeyPair(key) {
+  const problem = csrKeyProblem(key);
+  if (problem) throw new Error(problem);
+  if (key.n) return { publicKey: forge.pki.setRsaPublicKey(key.n, key.e), privateKey: key };
+  const publicKey = { curve: key.curve, q: key.q };
+  if (key.curve === 'Ed25519') return { publicKey, privateKey: key };
+  if (!window.crypto?.subtle) throw new Error('This browser does not allow signing with elliptic-curve keys on this page. Open the page in a current browser.');
+  const signer = await crypto.subtle.importKey('pkcs8', toArray(A.toDer(ecPrivateKeyInfo(key)).getBytes()), { name: 'ECDSA', namedCurve: key.curve }, false, ['sign']);
+  return { publicKey, privateKey: key, signer };
+}
 // Signs a certificate or CSR that forge has filled in
 async function signObject(obj, keys, isCert) {
-  if (!keys.signer) {
+  if (keys.publicKey.n) {
     const hash = keys.publicKey.n.bitLength() >= 3072 ? 'sha384' : 'sha256';
     obj.sign(keys.privateKey, forge.md[hash].create());
     return;
   }
-  const { size, hash } = EC_CURVES[keys.publicKey.curve];
-  const oid = Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash);
+  const { size, hash } = EC_CURVES[keys.publicKey.curve] || {};
+  const oid = hash ? Object.keys(ECDSA_HASH).find(k => ECDSA_HASH[k] === hash) : ED25519_OID;
   obj.signatureOid = oid;
   if (isCert) obj.siginfo.algorithmOid = oid;
   const body = isCert ? forge.pki.getTBSCertificate(obj) : forge.pki.getCertificationRequestInfo(obj);
-  if (isCert) body.value[2] = der(AT.SEQUENCE, [derOid(oid)]); // ECDSA takes no parameters
+  if (isCert) body.value[2] = der(AT.SEQUENCE, [derOid(oid)]); // these algorithms take no parameters
   const bytes = toArray(A.toDer(body).getBytes());
+  const finish = sig => { obj.sourceAsn1 = der(AT.SEQUENCE, [body, der(AT.SEQUENCE, [derOid(oid)]), der(AT.BITSTRING, '\0' + sig)]); };
+  if (!hash) {
+    finish(uint8ToBinaryString(forge.pki.ed25519.sign({ message: bytes, privateKey: toArray(keys.privateKey.d) })));
+    return;
+  }
   const raw = uint8ToBinaryString(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: hash.replace('sha', 'SHA-') }, keys.signer, bytes)));
   const int = s => { const h = toInt(s).toString(16), b = forge.util.hexToBytes(h.length % 2 ? '0' + h : h); return der(AT.INTEGER, b.charCodeAt(0) & 0x80 ? '\0' + b : b); };
-  const sig = der(AT.SEQUENCE, [int(raw.slice(0, size)), int(raw.slice(size))]);
-  obj.sourceAsn1 = der(AT.SEQUENCE, [body, der(AT.SEQUENCE, [derOid(oid)]), der(AT.BITSTRING, '\0' + A.toDer(sig).getBytes())]);
+  finish(A.toDer(der(AT.SEQUENCE, [int(raw.slice(0, size)), int(raw.slice(size))])).getBytes());
 }
 
 // ============= SAFE HELPERS =============
@@ -4628,6 +4650,7 @@ function slotHasContent(name) {
 function invalidateResults() {
   const had = !!state.parsed;
   state.parsed = null;
+  updateCsrKeyNote();
   state.selectedFormat = null;
   document.querySelectorAll('.fmt-btn').forEach(b => { pressOnly(b, false); b.disabled = true; });
   convertBtn.disabled = previewBtn.disabled = $('copy-output-btn').disabled = true;
@@ -5196,6 +5219,10 @@ const CLI_COMMANDS = {
   generateCsrWithSan: () => {
     return `openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com,DNS:api.example.com"`;
   },
+  generateCsrFromKey: () => {
+    const f = cliFilename('key', 'key.pem');
+    return `openssl req -new -key ${f} -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
+  },
   generateCsrEc: () => {
     return `openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
@@ -5647,25 +5674,26 @@ initSlots();
 updateOverview();
 
 // Populate inline CLI chips in tool panels
+function setToolCliChip(chipId, blockId, key, label) {
+  const chipEl = document.getElementById(chipId);
+  const blockEl = document.getElementById(blockId);
+  if (!chipEl || !blockEl) return;
+  const cmd = CLI_COMMANDS[key]();
+  const innerId = `tcli-${chipId}`;
+  chipEl.innerHTML = `<button type="button" class="cli-chip" data-cli-toggle="${innerId}" aria-expanded="false" aria-controls="${innerId}">
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    ${label}
+  </button>`;
+  blockEl.innerHTML = `<div class="cli-block" id="${innerId}" style="margin-top: 10px;">
+    <div class="cli-block-head">
+      <span>$ openssl · ${label}</span>
+      <button class="cli-block-copy" data-cli-copy="${innerId}-cmd">Copy</button>
+    </div>
+    <pre class="cli-block-body" id="${innerId}-cmd">${highlightCli(cmd)}</pre>
+  </div>`;
+}
 function initToolCliChips() {
-  const set = (chipId, blockId, key, label) => {
-    const chipEl = document.getElementById(chipId);
-    const blockEl = document.getElementById(blockId);
-    if (!chipEl || !blockEl) return;
-    const cmd = CLI_COMMANDS[key]();
-    const innerId = `tcli-${chipId}`;
-    chipEl.innerHTML = `<button type="button" class="cli-chip" data-cli-toggle="${innerId}" aria-expanded="false" aria-controls="${innerId}">
-      <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-      ${label}
-    </button>`;
-    blockEl.innerHTML = `<div class="cli-block" id="${innerId}" style="margin-top: 10px;">
-      <div class="cli-block-head">
-        <span>$ openssl · ${label}</span>
-        <button class="cli-block-copy" data-cli-copy="${innerId}-cmd">Copy</button>
-      </div>
-      <pre class="cli-block-body" id="${innerId}-cmd">${highlightCli(cmd)}</pre>
-    </div>`;
-  };
+  const set = setToolCliChip;
   set('csr-gen-cli-chip', 'csr-gen-cli-block', 'generateCsrWithSan', 'Generate CSR with SAN');
   set('ss-gen-cli-chip', 'ss-gen-cli-block', 'generateSelfSigned', 'Generate self-signed cert');
   set('hostname-cli-chip-1', 'hostname-cli-block-1', 'showSan', 'Show SAN entries');
@@ -5698,6 +5726,7 @@ const CLI_REF_CATALOG = [
   { section: 'Generate', items: [
     { name: 'Generate CSR (basic)', desc: 'Create a new key + CSR for a single domain.', key: 'generateCsr' },
     { name: 'Generate CSR with SANs', desc: 'Create a CSR covering multiple domains.', key: 'generateCsrWithSan' },
+    { name: 'Generate CSR from an existing key', desc: 'Create a CSR with a private key you already have.', key: 'generateCsrFromKey' },
     { name: 'Generate CSR with an elliptic-curve key', desc: 'Same as above with a small, fast ECDSA P-256 key.', key: 'generateCsrEc' },
     { name: 'Generate self-signed cert', desc: 'Create a self-signed server cert for dev/internal use.', key: 'generateSelfSigned' },
     { name: 'Generate self-signed CA', desc: 'Create a private root CA that can sign other certs.', key: 'generateSelfSignedCA' },
@@ -7069,6 +7098,7 @@ function serverFile(f, p) {
 
 function enableConversionButtons() {
   const p = state.parsed;
+  updateCsrKeyNote();
   document.querySelectorAll('.fmt-btn').forEach(btn => {
     const f = btn.dataset.format;
     let enabled = false;
@@ -7345,7 +7375,15 @@ function hostnameMatches(hostname, pattern) {
 
 // ============= CSR GENERATOR =============
 $('csr-gen-btn').addEventListener('click', generateCSR);
+$('csr-keysize').addEventListener('change', updateCsrKeyNote);
 
+function updateCsrKeyNote() {
+  const reuse = $('csr-keysize').value === 'loaded', key = state.parsed?.key;
+  $('csr-gen-btn').textContent = reuse ? 'Generate CSR' : 'Generate Key & CSR';
+  setToolCliChip('csr-gen-cli-chip', 'csr-gen-cli-block', ...(reuse ? ['generateCsrFromKey', 'Generate CSR from your key'] : ['generateCsrWithSan', 'Generate CSR with SAN']));
+  $('csr-key-note').textContent = !reuse ? 'None of these is quantum-safe.'
+    : csrKeyProblem(key) || `Will use your loaded key: ${keyText(key)}. A new key is safer for a renewal, so reuse one only if you need to.`;
+}
 async function generateCSR() {
   const result = $('csr-gen-result');
   const btn = $('csr-gen-btn');
@@ -7364,11 +7402,12 @@ async function generateCSR() {
       ['localityName', $('csr-l').value],
       ['emailAddress', $('csr-email').value]
     ]);
-    const keySize = $('csr-keysize').value;
-    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">Creating the key pair.</div></div>`;
+    const keySize = $('csr-keysize').value, reuse = keySize === 'loaded', loadedKey = state.parsed?.key;
+    if (reuse && csrKeyProblem(loadedKey)) throw new Error(csrKeyProblem(loadedKey));
+    result.innerHTML = `<div class="result-banner warn"><div class="result-banner-title">Generating…</div><div class="result-banner-body">${reuse ? 'Signing with your loaded key.' : 'Creating the key pair.'}</div></div>`;
     await new Promise(r => setTimeout(r, 50));
 
-    const keypair = await newKeyPair(keySize);
+    const keypair = reuse ? await loadedKeyPair(loadedKey) : await newKeyPair(keySize);
     const csr = forge.pki.createCertificationRequest();
     csr.publicKey = keypair.publicKey;
     csr.setSubject(subject);
@@ -7383,13 +7422,17 @@ async function generateCSR() {
     if (checkCsr(back) !== 'ok' || !keysMatch(back.publicKey, keypair.privateKey) || (csrSans(back)?.altNames?.length || 0) !== altNames.length) {
       throw new Error('The generated CSR did not pass its own check.');
     }
-    const keyPem = keyToPem(keypair.privateKey);
     const safeName = safeFileName(cn);
 
-    renderGenResult(result, [
-      { name: `${safeName}.csr`, content: csrPem, label: 'CSR (submit to your CA)', meta: `${keyText(keypair.publicKey)} · ${(csrPem.length / 1024).toFixed(1)} KB` },
-      { name: `${safeName}.key`, content: keyPem, label: 'Private key (KEEP SECRET)', meta: `${keyText(keypair.publicKey)} · unencrypted`, sensitive: true }
-    ], `CSR generated for ${altNames.length ? `<strong>${altNames.map(a => escapeHtml(a.ip || a.value)).join(', ')}</strong>` : 'a name with <strong>no hostnames in the SAN</strong> (browsers will reject a server certificate without them)'}. <strong>Submit the .csr to your Certificate Authority</strong> to receive your signed certificate. <strong>Download the .key file now and store it securely</strong>: you'll need it to deploy the issued cert, and it cannot be recovered after you close this page.`);
+    const files = [
+      { name: `${safeName}.csr`, content: csrPem, label: 'CSR (submit to your CA)', meta: `${keyText(keypair.publicKey)} · ${(csrPem.length / 1024).toFixed(1)} KB` }
+    ];
+    if (!reuse) files.push(
+      { name: `${safeName}.key`, content: keyToPem(keypair.privateKey), label: 'Private key (KEEP SECRET)', meta: `${keyText(keypair.publicKey)} · unencrypted`, sensitive: true }
+    );
+    renderGenResult(result, files, `CSR generated for ${altNames.length ? `<strong>${altNames.map(a => escapeHtml(a.ip || a.value)).join(', ')}</strong>` : 'a name with <strong>no hostnames in the SAN</strong> (browsers will reject a server certificate without them)'}. <strong>Submit the .csr to your Certificate Authority</strong> to receive your signed certificate. ${reuse
+      ? `It was signed with <strong>the private key you loaded</strong> (${escapeHtml(keyText(keypair.publicKey))}). Keep using that key with the certificate your CA sends back.`
+      : `<strong>Download the .key file now and store it securely</strong>: you'll need it to deploy the issued cert, and it cannot be recovered after you close this page.`}`);
   } catch (err) {
     console.error(err);
     result.innerHTML = `<div class="result-banner err"><div class="result-banner-title">Nothing generated</div><div class="result-banner-body">${escapeHtml(err.message)}</div></div>`;
@@ -7497,7 +7540,7 @@ function renderGenResult(container, files, message) {
   html += '</div>';
   container.innerHTML = html;
   const keyTarget = `${id}-${files.findIndex(f => f.sensitive)}`;
-  unsavedKeys.add(container.id);
+  if (files.some(f => f.sensitive)) unsavedKeys.add(container.id);
   const saved = target => { if (target === keyTarget) unsavedKeys.delete(container.id); };
 
   // Wire actions
