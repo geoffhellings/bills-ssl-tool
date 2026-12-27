@@ -17,6 +17,7 @@ Download [`dist/bills-ssl-tool.html`](dist/bills-ssl-tool.html) and open it in a
 - Signs CSRs with your own CA (RSA, ECDSA or Ed25519) to issue server and client certificates
 - Lists the certificates in many files by expiry date, and saves the list as CSV
 - Makes calendar reminders (`.ics`) for renewal and expiry dates
+- Shows every extension in a certificate or CSR, and the raw ASN.1 structure
 - Compares a renewal with the certificate it replaces
 - Shows the matching OpenSSL commands
 - Prints a report

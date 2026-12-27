@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-hYVJZYMcVdhn4FzzKlbVzzeSB+NGdhYA2MjHDjFXYoY='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-QkEMDlWN99B3E7VxwhEdrTZOB8NzTg7dkq3+fo6xBMs='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -1256,6 +1256,13 @@ POSSIBILITY OF SUCH DAMAGES.
   .prefill-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 16px; }
   .prefill-row .btn { width: auto; }
   .prefill-row .key-note { flex: 1 1 240px; overflow-wrap: anywhere; }
+  .raw-section { grid-column: 1 / -1; min-width: 0; }
+  .raw-section > .field { max-width: 560px; margin-bottom: 12px; }
+  .raw-section .ext-value { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 240px; }
+  .raw-section details { margin-top: 16px; }
+  .raw-section summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+  .raw-section .btn { width: auto; margin: 12px 0; }
+  .raw-section pre { margin: 0; max-height: 480px; overflow: auto; border-radius: 6px; background: #0a1628; }
   .reminder { margin-top: 12px; }
   .reminder .btn { width: auto; margin-bottom: 8px; }
   .list-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
@@ -3274,6 +3281,14 @@ POSSIBILITY OF SUCH DAMAGES.
   .compare-table td.match-mark { min-width: 0; }
   .list-table td { min-width: 110px; }
   .list-table td:first-child { min-width: 200px; }
+  .ext-table td:nth-child(2) { max-width: 200px; }
+  @media (max-width: 640px) {
+    .ext-table, .ext-table tbody, .ext-table tr, .ext-table td { display: block; }
+    .ext-table thead { display: none; }
+    .ext-table tr { border-bottom: 1px solid var(--line-bright); padding: 8px 0; }
+    .ext-table td, .ext-table td:nth-child(2) { border: 0; padding: 3px 14px; min-width: 0 !important; max-width: none; }
+    .ext-table td:nth-child(2)::before { content: 'Critical: '; color: var(--ink-dim); }
+  }
 
   @media (max-width: 600px) {
     .sticky-overview { position: static; }
@@ -3309,7 +3324,7 @@ POSSIBILITY OF SUCH DAMAGES.
     * { transition: none !important; }
     body::before, body::after, body.theme-dark::before, body.theme-dark::after { display: none; }
     header, footer, .intro, .main, .tools-section, .sticky-overview, .toast, .modal-backdrop, .tip-bubble,
-    .val-head-actions, .reminder, .hover-help, .cli-chip, .cli-block, .scenarios { display: none !important; }
+    .val-head-actions, .reminder, .raw-section, .hover-help, .cli-chip, .cli-block, .scenarios { display: none !important; }
 
     .wrap { max-width: none; padding: 0; }
     .validation { display: block; margin: 0; border: none; border-radius: 0; box-shadow: none; overflow: visible; }
@@ -6177,6 +6192,7 @@ function renderValidation() {
   if (p.chain && p.chain.length > 1) {
     html += buildChainSection(p.chain, p);
   }
+  html += buildRawSection(p);
 
   valBody.innerHTML = html;
   wireScenarioTabs(p);
@@ -7997,7 +8013,7 @@ function renderList() {
     const s = listStatus(r, now);
     const days = s.left < 0 ? `${-s.left} day${s.left === -1 ? '' : 's'} ago` : `${s.left} day${s.left === 1 ? '' : 's'} left`;
     return `<tr>
-      <td><strong>${escapeHtml(r.name)}</strong>${r.ca ? ' <span class="list-sub">(CA)</span>' : ''}${r.san.length > 1 ? `<details><summary>${r.san.length} SAN entries</summary>${r.san.map(escapeHtml).join('<br>')}</details>` : ''}</td>
+      <td><strong>${escapeHtml(r.name)}</strong>${r.ca ? ' <span class="list-sub">(CA)</span>' : ''}${r.san.length > 1 ? `<details aria-label="SAN entries"><summary>${r.san.length} SAN entries</summary>${r.san.map(escapeHtml).join('<br>')}</details>` : ''}</td>
       <td>${isoDay(r.notAfter)}<br><span class="list-sub">${days}</span></td>
       <td class="${s.cls}">${s.text}</td>
       <td>${escapeHtml(r.issuer)}</td>
@@ -8067,6 +8083,242 @@ valBody.addEventListener('click', e => {
   downloadIcs(`renew-${safeFileName(row.name)}.ics`, [row]);
 });
 $('list-ics').addEventListener('click', () => downloadIcs('certificate-renewals.ics', shownRows()));
+
+// ============= ALL EXTENSIONS AND RAW ASN.1 =============
+const EXT_NAMES = {
+  '2.5.29.9': 'Subject Directory Attributes', '2.5.29.14': 'Subject Key Identifier', '2.5.29.15': 'Key Usage', '2.5.29.16': 'Private Key Usage Period',
+  '2.5.29.17': 'Subject Alternative Name', '2.5.29.18': 'Issuer Alternative Name', '2.5.29.19': 'Basic Constraints', '2.5.29.30': 'Name Constraints',
+  '2.5.29.31': 'CRL Distribution Points', '2.5.29.32': 'Certificate Policies', '2.5.29.33': 'Policy Mappings', '2.5.29.35': 'Authority Key Identifier',
+  '2.5.29.36': 'Policy Constraints', '2.5.29.37': 'Extended Key Usage', '2.5.29.46': 'Freshest CRL', '2.5.29.54': 'Inhibit Any Policy',
+  '1.3.6.1.5.5.7.1.1': 'Authority Information Access', '1.3.6.1.5.5.7.1.3': 'Qualified Certificate Statements', '1.3.6.1.5.5.7.1.11': 'Subject Information Access',
+  '1.3.6.1.5.5.7.1.24': 'TLS Feature', '1.3.6.1.5.5.7.48.1.5': 'OCSP No Check', '1.3.6.1.4.1.11129.2.4.2': 'Signed Certificate Timestamps', '1.3.6.1.4.1.11129.2.4.3': 'Precertificate Poison',
+  '2.16.840.1.113730.1.1': 'Netscape Certificate Type', '2.16.840.1.113730.1.13': 'Netscape Comment', '1.3.6.1.4.1.311.20.2': 'Microsoft Template Name',
+  '1.3.6.1.4.1.311.21.1': 'Microsoft CA Version', '1.3.6.1.4.1.311.21.7': 'Microsoft Certificate Template', '1.3.6.1.4.1.311.21.10': 'Microsoft Application Policies', '1.3.6.1.4.1.311.25.2': 'Microsoft Security Identifier'
+};
+const MORE_OIDS = {
+  '1.3.6.1.5.5.7.3.1': 'TLS server', '1.3.6.1.5.5.7.3.2': 'TLS client', '1.3.6.1.5.5.7.3.3': 'Code signing', '1.3.6.1.5.5.7.3.4': 'Email protection',
+  '1.3.6.1.5.5.7.3.8': 'Time stamping', '1.3.6.1.5.5.7.3.9': 'OCSP signing', '2.5.29.37.0': 'Any use', '1.3.6.1.4.1.311.20.2.2': 'Smart card logon', '1.3.6.1.4.1.311.10.3.4': 'Encrypting file system',
+  '1.3.6.1.5.5.7.48.1': 'OCSP', '1.3.6.1.5.5.7.48.2': 'CA issuers', '1.3.6.1.5.5.7.2.1': 'CPS', '1.3.6.1.5.5.7.2.2': 'User notice', '2.5.29.32.0': 'Any policy',
+  '2.23.140.1.1': 'Extended validation', '2.23.140.1.2.1': 'Domain validated', '2.23.140.1.2.2': 'Organization validated', '2.23.140.1.2.3': 'Individual validated',
+  '1.2.840.10045.2.1': 'EC public key', '1.2.840.10045.3.1.7': 'P-256', '1.3.132.0.34': 'P-384', '1.3.132.0.35': 'P-521', '1.3.101.112': 'Ed25519', '1.2.840.113549.1.9.14': 'Extension request'
+};
+const DN_SHORT = { '2.5.4.3': 'CN', '2.5.4.6': 'C', '2.5.4.7': 'L', '2.5.4.8': 'ST', '2.5.4.10': 'O', '2.5.4.11': 'OU', '0.9.2342.19200300.100.1.25': 'DC', '1.2.840.113549.1.9.1': 'E' };
+const ASN1_TAGS = { 1: 'BOOLEAN', 2: 'INTEGER', 3: 'BIT STRING', 4: 'OCTET STRING', 5: 'NULL', 6: 'OID', 10: 'ENUMERATED', 12: 'UTF8String', 13: 'RELATIVE-OID', 16: 'SEQUENCE', 17: 'SET', 18: 'NumericString', 19: 'PrintableString', 20: 'T61String', 22: 'IA5String', 23: 'UTCTime', 24: 'GeneralizedTime', 26: 'VisibleString', 28: 'UniversalString', 30: 'BMPString' };
+
+// Reads DER into { at, head, len, cls, tag, cons, body, kids, wrapped }. Throws if the bytes are not DER.
+function derTree(s, from = 0, to = s.length, depth = 0, inside = false) {
+  if (depth > 60) throw new Error('nested too deeply');
+  const nodes = [];
+  let i = from;
+  const next = () => { if (i >= to) throw new Error('cut off'); return s.charCodeAt(i++); };
+  while (i < to) {
+    const at = i, first = next();
+    let tag = first & 31, len;
+    if (tag === 31) { let b; tag = 0; do { b = next(); tag = tag * 128 + (b & 127); } while (b & 128 && tag < 2 ** 40); }
+    len = next();
+    if (len === 128) throw new Error('indefinite length');
+    if (len > 128) { let n = len - 128; if (n > 4) throw new Error('too long'); len = 0; while (n--) len = len * 256 + next(); }
+    if (i + len > to) throw new Error('cut off');
+    const node = { at, head: i - at, len, cls: first >> 6, tag, cons: !!(first & 32), body: s.slice(i, i + len) };
+    if (node.cons) node.kids = derTree(s, i, i + len, depth + 1, inside);
+    else if (node.cls === 0 && (tag === 4 || tag === 3) && len > 2) {
+      // Extensions and keys hold more DER inside a string. Guess less freely once inside one, where random bytes are common
+      const skip = tag === 3 ? 1 : 0, lead = node.body.charCodeAt(skip);
+      if (lead === 48 || (tag === 4 && !inside && [1, 2, 3, 4, 5, 10, 12, 22, 30].includes(lead))) {
+        try { const kids = derTree(s, i + skip, i + len, depth + 1, true); if (kids.length === 1 && !(skip && node.body.charCodeAt(0))) { node.kids = kids; node.wrapped = true; } } catch (e) {}
+      }
+    }
+    nodes.push(node);
+    i += len;
+  }
+  return nodes;
+}
+function hexText(s, max = Infinity) {
+  const hex = forge.util.bytesToHex(s.slice(0, max)).toUpperCase().match(/../g)?.join(':') || '';
+  return s.length > max ? `${hex}… (${s.length} bytes)` : hex;
+}
+// Text from a file, with control and text-direction characters made visible
+function shownText(s) { return s.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`); }
+function nodeString(n) {
+  const wide = n.tag === 30 ? 2 : n.tag === 28 ? 4 : 0;
+  if (wide) {
+    let out = '';
+    for (let i = 0; i + wide <= n.body.length; i += wide) {
+      const code = [...n.body.slice(i, i + wide)].reduce((a, c) => a * 256 + c.charCodeAt(0), 0);
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    }
+    return shownText(out);
+  }
+  if (n.tag === 12) { try { return shownText(forge.util.decodeUtf8(n.body)); } catch (e) {} }
+  return shownText(n.body);
+}
+function nodeOid(n) { return n.len ? A.derToOid(n.body) : ''; }
+function oidLabel(oid) { return MORE_OIDS[oid] || EXT_NAMES[oid] || DN_SHORT[oid] || pqName(oid) || (/^\d/.test(forge.pki.oids[oid] || '1') ? '' : forge.pki.oids[oid]); }
+function oidText(oid) { const l = oidLabel(oid); return l ? `${l} (${oid})` : oid; }
+function nodeInt(n) {
+  if (!n.len) return '';
+  let v = BigInt('0x' + forge.util.bytesToHex(n.body));
+  if (n.body.charCodeAt(0) & 128) v -= 1n << BigInt(8 * n.len);
+  return String(v);
+}
+function nodeValue(n) {
+  if (n.cons || n.wrapped) return '';
+  if (n.cls) return /^[\x20-\x7e]+$/.test(n.body) ? `"${n.body}"` : hexText(n.body, 32);
+  switch (n.tag) {
+    case 1: return n.body.charCodeAt(0) ? 'TRUE' : 'FALSE';
+    case 2: case 10: return n.len <= 6 ? nodeInt(n) : hexText(n.body, 32);
+    case 3: return n.len ? `${n.body.charCodeAt(0) ? `${n.body.charCodeAt(0)} unused bits, ` : ''}${hexText(n.body.slice(1), 32)}` : '';
+    case 4: case 5: return hexText(n.body, 32);
+    case 6: { const oid = nodeOid(n), l = oidLabel(oid); return l ? `${oid} ${l}` : oid; }
+    default: return ASN1_TAGS[n.tag] ? `"${nodeString(n)}"` : hexText(n.body, 32);
+  }
+}
+function asn1Text(nodes) {
+  const lines = [];
+  const walk = (list, depth, wrapped) => list.forEach(n => {
+    if (lines.length >= 20000) return;
+    const name = n.cls === 0 ? ASN1_TAGS[n.tag] || `[UNIVERSAL ${n.tag}]` : `[${['', 'APPLICATION ', '', 'PRIVATE '][n.cls]}${n.tag}]`;
+    lines.push(`${String(n.at).padStart(5)} ${`${n.head}+${n.len}`.padStart(7)}  ${'  '.repeat(depth)}${wrapped ? '↳ ' : ''}${name} ${nodeValue(n)}`.trimEnd());
+    if (n.kids) walk(n.kids, depth + 1, !!n.wrapped);
+  });
+  walk(nodes, 0, false);
+  if (lines.length >= 20000) lines.push('… cut off after 20,000 lines');
+  return lines.join('\n');
+}
+function dnNodeText(n) {
+  return n.kids.map(set => set.kids.map(a => { const oid = nodeOid(a.kids[0]); return `${DN_SHORT[oid] || oidLabel(oid) || oid}=${nodeString(a.kids[1])}`; }).join(' + ')).join(', ');
+}
+function ipText(s) {
+  const b = [...s].map(c => c.charCodeAt(0));
+  if (b.length === 4) return b.join('.');
+  if (b.length === 16) return forge.util.bytesToIP(s);
+  if (b.length === 8 || b.length === 32) return `${ipText(s.slice(0, b.length / 2))} mask ${ipText(s.slice(b.length / 2))}`;
+  return hexText(s);
+}
+function generalName(n) {
+  switch (n.tag) {
+    case 0: return `Other name ${oidText(nodeOid(n.kids[0]))}: ${n.kids[1]?.kids?.[0] ? nodeValue(n.kids[1].kids[0]) || '(structured)' : ''}`;
+    case 1: return `Email: ${shownText(n.body)}`;
+    case 2: return `DNS: ${shownText(n.body)}`;
+    case 4: return `Name: ${dnNodeText(n.kids[0])}`;
+    case 6: return `URI: ${shownText(n.body)}`;
+    case 7: return `IP: ${ipText(n.body)}`;
+    case 8: return `OID: ${oidText(nodeOid(n))}`;
+    default: return `Type ${n.tag}: ${n.cons ? '(structured)' : hexText(n.body)}`;
+  }
+}
+function bitNames(n, names) {
+  const bits = [...n.body.slice(1)].flatMap(c => [7, 6, 5, 4, 3, 2, 1, 0].map(b => c.charCodeAt(0) >> b & 1));
+  return bits.map((on, i) => on ? names[i] || `bit ${i}` : '').filter(Boolean).join(', ') || 'none';
+}
+function sctLines(s) {
+  const num = (at, n) => { if (at + n > s.length) throw new Error('cut off'); return [...s.slice(at, at + n)].reduce((a, c) => a * 256 + c.charCodeAt(0), 0); };
+  const out = [];
+  if (num(0, 2) !== s.length - 2) throw new Error('wrong length');
+  for (let i = 2; i < s.length;) {
+    const len = num(i, 2), at = i + 2;
+    if (num(at, 1) !== 0) out.push(`Version ${num(at, 1) + 1}, not decoded`);
+    else out.push(`${new Date(num(at + 33, 8)).toISOString()} · log ${forge.util.encode64(s.slice(at + 1, at + 33))}`);
+    i = at + len;
+    if (i > s.length) throw new Error('cut off');
+  }
+  return out;
+}
+const pointNames = n => n.kids.flatMap(p => p.kids.flatMap(f => f.tag === 0 && f.kids?.[0]?.tag === 0 && f.kids[0].kids ? f.kids[0].kids.map(generalName)
+  : f.tag === 1 ? [`Reasons: ${bitNames(f, ['unused', 'key compromise', 'CA compromise', 'affiliation changed', 'superseded', 'cessation of operation', 'certificate hold', 'privilege withdrawn', 'AA compromise'])}`]
+  : f.tag === 2 ? f.kids.map(x => `CRL issuer ${generalName(x)}`) : ['(relative name)']));
+const accessLines = n => n.kids.map(d => `${oidText(nodeOid(d.kids[0]))}: ${generalName(d.kids[1])}`);
+const policyLines = n => n.kids.flatMap(p => [oidText(nodeOid(p.kids[0])), ...(p.kids[1]?.kids || []).map(q => {
+  const kind = nodeOid(q.kids[0]), v = q.kids[1];
+  return `  ${oidText(kind)}: ${v.kids ? v.kids.filter(x => !x.kids).map(nodeString).join(' ') || '(structured)' : nodeString(v)}`;
+})]);
+const EXT_DECODERS = {
+  '2.5.29.14': n => [hexText(n.body)],
+  '2.5.29.15': n => [bitNames(n, ['Digital signature', 'Non-repudiation', 'Key encipherment', 'Data encipherment', 'Key agreement', 'Certificate sign', 'CRL sign', 'Encipher only', 'Decipher only'])],
+  '2.5.29.17': n => n.kids.map(generalName),
+  '2.5.29.18': n => n.kids.map(generalName),
+  '2.5.29.19': n => { const ca = n.kids.find(k => k.tag === 1), path = n.kids.find(k => k.tag === 2); return [`CA: ${ca?.body.charCodeAt(0) ? 'yes' : 'no'}`, ...(path ? [`Path length limit: ${nodeInt(path)}`] : [])]; },
+  '2.5.29.30': n => n.kids.flatMap(g => g.kids.map(x => `${g.tag === 0 ? 'Permitted' : 'Excluded'} ${generalName(x.kids[0])}`)),
+  '2.5.29.31': pointNames, '2.5.29.46': pointNames,
+  '2.5.29.32': policyLines, '1.3.6.1.4.1.311.21.10': policyLines,
+  '2.5.29.35': n => n.kids.flatMap(k => k.tag === 0 ? [`Key ID: ${hexText(k.body)}`] : k.tag === 1 ? k.kids.map(x => `Issuer ${generalName(x)}`) : [`Serial: ${hexText(k.body)}`]),
+  '2.5.29.36': n => n.kids.map(k => `${k.tag === 0 ? 'Require explicit policy after' : 'Inhibit policy mapping after'}: ${nodeInt(k)}`),
+  '2.5.29.37': n => n.kids.map(k => oidText(nodeOid(k))),
+  '2.5.29.54': n => [`Skip certificates: ${nodeInt(n)}`],
+  '1.3.6.1.5.5.7.1.1': accessLines, '1.3.6.1.5.5.7.1.11': accessLines,
+  '1.3.6.1.5.5.7.1.24': n => n.kids.map(k => nodeInt(k) === '5' ? 'OCSP Must-Staple (status_request)' : `Feature ${nodeInt(k)}`),
+  '1.3.6.1.5.5.7.48.1.5': () => ['Present'], '1.3.6.1.4.1.11129.2.4.3': () => ['Present: this is a precertificate, not for use on a server'],
+  '1.3.6.1.4.1.11129.2.4.2': n => sctLines(n.body),
+  '2.16.840.1.113730.1.1': n => [bitNames(n, ['SSL client', 'SSL server', 'S/MIME', 'Object signing', 'Reserved', 'SSL CA', 'S/MIME CA', 'Object signing CA'])],
+  '2.16.840.1.113730.1.13': n => [nodeString(n)], '1.3.6.1.4.1.311.20.2': n => [nodeString(n)],
+  '1.3.6.1.4.1.311.21.7': n => [oidText(nodeOid(n.kids[0])), ...(n.kids[1] ? [`Version ${n.kids.slice(1).map(nodeInt).join('.')}`] : [])]
+};
+function rawBytes(obj, isCert) { return A.toDer(isCert ? forge.pki.certificateToAsn1(obj) : forge.pki.certificationRequestToAsn1(obj)).getBytes(); }
+// Every extension in the file, read from its own bytes so none is left out
+function allExtensions(tree, isCert) {
+  const top = tree[0].kids[0].kids;
+  const lists = isCert ? top.filter(n => n.cls === 2 && n.tag === 3).map(n => n.kids[0])
+    : top.filter(n => n.cls === 2 && n.tag === 0).flatMap(n => n.kids).filter(a => ['1.2.840.113549.1.9.14', '1.3.6.1.4.1.311.2.1.14'].includes(nodeOid(a.kids[0]))).flatMap(a => a.kids[1].kids);
+  return lists.flatMap(l => l.kids).map(e => {
+    const oid = nodeOid(e.kids[0]), critical = e.kids[1].tag === 1 && !!e.kids[1].body.charCodeAt(0), data = e.kids[e.kids.length - 1].body;
+    let lines, decoded = true;
+    try {
+      const inner = derTree(data);
+      try { lines = EXT_DECODERS[oid](inner[0]); }
+      catch (err) { decoded = false; lines = [asn1Text(inner).split('\n').map(l => l.slice(15)).join('\n')]; }
+    } catch (err) { decoded = false; lines = [hexText(data, 256)]; }
+    return { oid, name: EXT_NAMES[oid] || '', critical, lines, decoded };
+  });
+}
+function rawItems(p) {
+  const certs = [...new Set([p.cert, ...(p.chain || [])])].filter(Boolean);
+  return [...certs.map((obj, i) => ({ obj, isCert: true, label: `Certificate ${i + 1}: ${certName(obj)}` })), ...(p.csr ? [{ obj: p.csr, isCert: false, label: `CSR: ${nameText(p.csr.subject)}` }] : [])];
+}
+function extensionsHtml({ obj, isCert }) {
+  const what = isCert ? 'certificate' : 'CSR';
+  try {
+    const list = allExtensions(derTree(rawBytes(obj, isCert)), isCert);
+    if (!list.length) return `<p class="key-note">This ${what} has no ${isCert ? '' : 'requested '}extensions.</p>`;
+    return `<div class="table-scroll" tabindex="0" role="region" aria-label="All extensions"><table class="compare-table list-table ext-table">
+      <thead><tr><th scope="col">Extension</th><th scope="col">Critical</th><th scope="col">Value</th></tr></thead><tbody>${list.map(e => `<tr>
+        <td><strong>${escapeHtml(e.name || 'Unknown extension')}</strong><br><span class="list-sub">${escapeHtml(e.oid)}</span></td>
+        <td>${e.critical ? 'Yes' : 'No'}${e.critical && !e.name ? '<br><span class="warn">Software that does not know it must reject the file</span>' : ''}</td>
+        <td class="ext-value">${escapeHtml(e.lines.join('\n') || 'Empty')}</td></tr>`).join('')}</tbody></table></div>`;
+  } catch (err) {
+    console.error(err);
+    return `<p class="key-note">The extensions of this ${what} could not be listed: ${escapeHtml(err.message)}.</p>`;
+  }
+}
+function buildRawSection(p) {
+  const items = rawItems(p);
+  if (!items.length) return '';
+  return `<div class="val-section raw-section">
+    <h3>All Extensions and Raw ASN.1</h3>
+    ${items.length > 1 ? `<div class="field"><label for="raw-pick">Show</label><select id="raw-pick" class="tool-input">${items.map((x, i) => `<option value="${i}">${escapeHtml(x.label)}</option>`).join('')}</select></div>` : ''}
+    <div id="raw-ext">${extensionsHtml(items[0])}</div>
+    <details id="raw-asn1" aria-label="Raw ASN.1 structure"><summary>Raw ASN.1 structure</summary>
+      <button type="button" class="btn btn-ghost" id="asn1-copy">Copy ASN.1</button>
+      <p class="key-note" style="margin-bottom: 8px;">Each line shows the byte position, header size + content size, type and value. ↳ marks data packed inside a string. Long values are shortened.</p>
+      <pre class="cli-block-body" id="asn1-dump" tabindex="0" role="region" aria-label="Raw ASN.1 structure"></pre>
+    </details>
+  </div>`;
+}
+function renderAsn1() {
+  if (!state.parsed || !$('raw-asn1')?.open) return;
+  const { obj, isCert } = rawItems(state.parsed)[$('raw-pick')?.value || 0];
+  try { $('asn1-dump').textContent = asn1Text(derTree(rawBytes(obj, isCert))); }
+  catch (err) { $('asn1-dump').textContent = `Could not be shown: ${err.message}`; }
+}
+valBody.addEventListener('toggle', e => { if (e.target.id === 'raw-asn1') renderAsn1(); }, true);
+valBody.addEventListener('change', e => {
+  if (e.target.id !== 'raw-pick' || !state.parsed) return;
+  $('raw-ext').innerHTML = extensionsHtml(rawItems(state.parsed)[e.target.value]);
+  renderAsn1();
+});
+valBody.addEventListener('click', e => {
+  if (!e.target.closest('#asn1-copy')) return;
+  navigator.clipboard.writeText($('asn1-dump').textContent).then(() => showToast('Copied to clipboard')).catch(err => showToast(`Copy failed: ${err.message}`, 'err'));
+});
 
 // Names in a certificate can be anything, so stop a spreadsheet from running one as a formula
 function csvCell(v) {
