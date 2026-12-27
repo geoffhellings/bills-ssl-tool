@@ -23,6 +23,7 @@ page = read("src/index.html")
 fonts = read("vendor/fonts.html").strip()
 forge = re.sub(r"\n?//# sourceMappingURL=\S+\s*$", "", read("vendor/forge-1.4.6.min.js"))
 licence = read("vendor/forge-LICENSE").replace("--", "- -").strip()
+font_licence = read("vendor/OFL.txt").replace("--", "- -").strip()
 
 assert page.count("<!-- BUILD:HEAD -->") == 1 and page.count("<script>") == 1
 assert not re.search(r"</script|<!--|<script", forge, re.I)
@@ -37,6 +38,9 @@ head = f"""<!-- Security policy: only the two scripts in this file may run, and 
 <meta http-equiv="Content-Security-Policy" content="{policy}">
 <meta name="referrer" content="no-referrer">
 {fonts}
+<!-- License of both fonts:
+{font_licence}
+-->
 <!-- node-forge 1.4.6 license:
 {licence}
 -->

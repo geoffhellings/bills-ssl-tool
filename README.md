@@ -43,4 +43,4 @@ The build adds the fonts and node-forge, plus a security policy that lets only t
 This project is under the [MIT License](LICENSE). It includes:
 
 - [node-forge](https://github.com/digitalbazaar/forge) 1.4.6, under the BSD 3-Clause License or GPL 2.0 ([text](vendor/forge-LICENSE))
-- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [Fraunces](https://github.com/undercasetype/Fraunces), under the [SIL Open Font License 1.1](https://openfontlicense.org)
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [Fraunces](https://github.com/undercasetype/Fraunces), under the [SIL Open Font License 1.1](https://openfontlicense.org) ([text](vendor/OFL.txt))
