@@ -6,7 +6,7 @@
 <title>Bill's Cipher — Ultimate SSL Toolkit</title>
 <!-- Security policy: only the two scripts in this file may run, and the page cannot contact any server.
      Built from src/index.html. Edit that file and run build.py, not this one: changing a script here stops the page working. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-Pl0B2WE9O+pVZyXQMf+Dw9AhVSnicspEDMRfUVdpop0='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0M93PhDeeBEAXJ4KxhFeb0x+fSQ2fgpYEhRPibc/itQ=' 'sha256-zTnA4CHfEWAJWMDMsmXdwPeAkIHYsaAAULOQeKJwy4s='; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <!-- Offline build: fonts and node-forge are embedded below.
 Fonts: JetBrains Mono (The JetBrains Mono Project Authors) and Fraunces (The Fraunces Project Authors), SIL Open Font License 1.1, https://openfontlicense.org -->
@@ -4615,6 +4615,8 @@ function readSigned(asn1, isCert) {
     if (key) fields[at] = spki;
   }
   if (key) obj.publicKey = key;
+  // forge also gives the obsolete extension 2.5.29.7 this name, but clients ignore that one
+  for (const e of (isCert && obj.extensions) || []) if (e.id === '2.5.29.7') e.name = 'obsoleteAltName';
   obj.sourceAsn1 = asn1;
   return obj;
 }
@@ -4629,7 +4631,17 @@ forge.pki.publicKeyToAsn1 = forge.pki.publicKeyToSubjectPublicKeyInfo = k => k.c
 forge.pki.privateKeyToAsn1 = forge.pki.privateKeyToRSAPrivateKey = k => k.curve ? Object.assign(ecPrivateKeyInfo(k), { isPkcs8: true }) : forgeOwn.privateKeyToAsn1(k);
 forge.pki.wrapRsaPrivateKey = k => k.isPkcs8 ? k : forgeOwn.wrapRsaPrivateKey(k);
 
+// Other software turns a password into UTF-8 before using it. forge uses it as it is, which
+// only works for plain letters. PFX files keep their own rule for the older encryption types.
+// Version 2.0 skipped this step, and OpenSSL on Windows can too, so reading tries both ways
+let rawPassword = false;
+const passwordForms = pwd => /^[\x00-\x7f]*$/.test(pwd || '') ? [false] : [false, true];
+const utf8 = s => rawPassword ? s : forge.util.encodeUtf8(s || '');
+const forgePbes2 = forge.pki.pbe.getCipherForPBES2;
+forge.pki.pbe.getCipherForPBES2 = (oid, params, password) => forgePbes2(oid, params, utf8(password));
+
 function keyToPem(key, password) {
+  if (password) password = utf8(password);
   if (key.n) return password ? forge.pki.encryptRsaPrivateKey(key, password) : forge.pki.privateKeyToPem(key);
   const info = ecPrivateKeyInfo(key);
   return password
@@ -4645,7 +4657,7 @@ function decryptLegacyPem(pem, password) {
   }[msg.dekInfo.algorithm] || [];
   if (!cipher) throw new Error('unsupported encryption');
   const iv = forge.util.hexToBytes(msg.dekInfo.parameters);
-  const c = forge.cipher.createDecipher(cipher, forge.pbe.opensslDeriveBytes(password, iv.slice(0, 8), size));
+  const c = forge.cipher.createDecipher(cipher, forge.pbe.opensslDeriveBytes(utf8(password), iv.slice(0, 8), size));
   c.start({ iv });
   c.update(forge.util.createBuffer(msg.body));
   return c.finish() ? A.fromDer(c.output.getBytes()) : null;
@@ -4841,19 +4853,16 @@ function attrText(a) {
   if (typeof v !== 'string') return '(unreadable value)';
   try {
     if (a.valueTagClass === forge.asn1.Type.UTF8) return forge.util.decodeUtf8(v);
-    if (a.valueTagClass === forge.asn1.Type.BMPSTRING) {
-      let out = '';
-      for (let i = 0; i + 1 < v.length; i += 2) out += String.fromCharCode(v.charCodeAt(i) << 8 | v.charCodeAt(i + 1));
-      return out;
-    }
   } catch (e) {}
   return v;
 }
 function dnText(name) {
   return name.attributes.map(a => `${a.shortName || a.name || a.type}=${attrText(a)}`).join(', ');
 }
+// Names are compared the way clients do it: text type, capitals and extra spaces do not matter
+function plainName(s) { return s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase(); }
 function dnKey(name) {
-  return JSON.stringify(name.attributes.map(a => [a.type, attrText(a)]));
+  return JSON.stringify(name.attributes.map(a => [a.type, plainName(attrText(a))]));
 }
 function fieldText(name, shortName) {
   const a = name.getField(shortName);
@@ -4902,10 +4911,38 @@ function keysMatch(a, b) {
 
 // 'ok' | 'bad' | 'unchecked'. A bad signature often makes the code throw, so a throw is a failure.
 const RSA_SIG = /^(md5|sha1|sha256|sha384|sha512)WithRSAEncryption$/i;
-function sigVerdict(issuerKey, obj, rsaVerify) {
+const signedAsn1 = obj => obj.sourceAsn1 || (obj.issuer ? forge.pki.certificateToAsn1(obj) : forge.pki.certificationRequestToAsn1(obj));
+// A certificate names its signature algorithm twice. Clients reject it when the two differ
+function contradictory(obj) {
+  const v = signedAsn1(obj).value;
+  if (v.length !== 3) return true;
+  if (!obj.issuer) return false;
+  const inner = v[0].value[v[0].value[0].tagClass === A.Class.CONTEXT_SPECIFIC ? 2 : 1];
+  return A.toDer(inner).getBytes() !== A.toDer(v[1]).getBytes();
+}
+// Checks the signature directly. forge's own check always uses SHA-256 for PSS, and refuses
+// an issuer whose name is the same but stored as another text type.
+function rsaVerify(key, obj) {
+  const [body, , sig] = signedAsn1(obj).value, name = sigAlgName(obj);
+  const md = oid => {
+    const hash = forge.pki.oids[oid];
+    if (!forge.md[hash]) throw new Error('unsupported hash');
+    return forge.md[hash].create();
+  };
+  const text = A.toDer(body).getBytes(), pss = obj.signatureParameters;
+  if (RSA_SIG.test(name)) return key.verify(digest(name.match(RSA_SIG)[1].toLowerCase(), text), bitString(sig));
+  if (!pss?.hash || !pss.mgf?.hash) throw new Error('unsupported PSS settings');
+  const hash = md(pss.hash.algorithmOid);
+  hash.update(text);
+  return key.verify(hash.digest().getBytes(), bitString(sig), forge.pss.create({
+    md: md(pss.hash.algorithmOid), mgf: forge.mgf.mgf1.create(md(pss.mgf.hash.algorithmOid)), saltLength: pss.saltLength
+  }));
+}
+function sigVerdict(issuerKey, obj) {
   const oid = obj.signatureOid, name = sigAlgName(obj), hash = ECDSA_HASH[oid];
   let verify;
-  if (RSA_SIG.test(name) || /pss/i.test(name)) verify = issuerKey.n ? rsaVerify : () => false;
+  if (contradictory(obj)) return 'bad';
+  if (RSA_SIG.test(name) || /pss/i.test(name)) verify = () => !!issuerKey.n && rsaVerify(issuerKey, obj);
   else if (hash || oid === ED25519_OID) {
     verify = () => {
       const [body, , sig] = obj.sourceAsn1.value;
@@ -4927,8 +4964,8 @@ function sigVerdict(issuerKey, obj, rsaVerify) {
     return /unsupported/i.test(e.message || '') ? 'unchecked' : 'bad';
   }
 }
-function checkSig(issuer, child) { return sigVerdict(issuer.publicKey, child, () => issuer.verify(child)); }
-function checkCsr(csr) { return sigVerdict(csr.publicKey, csr, () => csr.verify()); }
+function checkSig(issuer, child) { return sigVerdict(issuer.publicKey, child); }
+function checkCsr(csr) { return sigVerdict(csr.publicKey, csr); }
 
 const _selfCache = new WeakMap();
 function isSelfSigned(c) {
@@ -4949,32 +4986,173 @@ function publicLifetimeLimit(notBefore) {
 }
 
 // ---- Chain ----
+// Compares whole paths, because the best-looking issuer at one step can lead to a dead end.
+// The limits stop a hostile file from keeping the browser busy.
 function buildPath(leaf, pool, now) {
-  const path = { certs: [leaf], links: [], complete: false, missing: null, selfSignatureBad: false };
-  let cur = leaf;
-  while (path.certs.length < 12) {
-    if (isSelfSigned(cur)) { path.complete = true; return path; }
-    const issuer = dnKey(cur.issuer);
-    const best = pool
-      .filter(c => dnKey(c.subject) === issuer && !isCertInChain(path.certs, c))
-      .slice(0, 25)
-      .map(c => {
-        const sig = checkSig(c, cur);
-        const score = (sig === 'ok' ? 100 : sig === 'unchecked' ? 50 : 0)
-          + (now >= c.validity.notBefore && now <= c.validity.notAfter ? 10 : 0) + (isCA(c) ? 5 : 0) + (isSelfSigned(c) ? 2 : 0);
-        return { c, sig, score };
-      })
-      .sort((a, b) => b.score - a.score)[0];
-    if (!best) {
-      path.missing = cur.issuer;
-      path.selfSignatureBad = dnKey(cur.subject) === issuer && checkSig(cur, cur) === 'bad';
-      return path;
+  const stopAt = performance.now() + 4000, sigs = new Map();
+  const inDate = c => now >= c.validity.notBefore && now <= c.validity.notAfter;
+  let best = null, visited = 0, limited = false;
+
+  const issuersOf = (cur, certs) => {
+    const name = dnKey(cur.issuer), found = [];
+    for (const c of pool.filter(c => dnKey(c.subject) === name && !isCertInChain(certs, c)).slice(0, 25)) {
+      if (found.length && performance.now() > stopAt) { limited = true; break; }
+      const id = certFingerprint(c) + certFingerprint(cur);
+      if (!sigs.has(id)) sigs.set(id, checkSig(c, cur));
+      const sig = sigs.get(id);
+      found.push({ c, sig, score: (sig === 'ok' ? 100 : sig === 'unchecked' ? 50 : 0) + (inDate(c) ? 10 : 0) + (isCA(c) ? 5 : 0) + (isSelfSigned(c) ? 2 : 0) });
     }
-    path.links.push({ child: cur, parent: best.c, sig: best.sig });
-    path.certs.push(best.c);
-    cur = best.c;
+    found.sort((a, b) => b.score - a.score);
+    // Another CA certificate with the same name but a different key is not a candidate when the right one is here
+    return found.some(f => f.sig !== 'bad') ? found.filter(f => f.sig !== 'bad') : found.slice(0, 1);
+  };
+  const finish = path => {
+    const rest = path.certs.slice(1);
+    path.rank = [
+      -path.links.filter(l => l.sig === 'bad').length,
+      -rest.filter(c => !inDate(c) && !isSelfSigned(c)).length,
+      -chainLimits(path.certs).filter(a => a.severity === 'critical').length,
+      path.complete ? 1 : 0,
+      path.complete ? -rest.length : rest.length
+    ];
+    const i = best ? path.rank.findIndex((v, n) => v !== best.rank[n]) : 0;
+    if (!best || (i >= 0 && path.rank[i] > best.rank[i])) best = path;
+  };
+  const walk = (certs, links) => {
+    visited++;
+    const cur = certs[certs.length - 1];
+    if (isSelfSigned(cur)) return finish({ certs, links, complete: true, missing: null, selfSignatureBad: false });
+    if (certs.length >= 12) return finish({ certs, links, complete: false, missing: null, selfSignatureBad: false });
+    const issuers = issuersOf(cur, certs);
+    if (!issuers.length) {
+      return finish({ certs, links, complete: false, missing: cur.issuer,
+        selfSignatureBad: dnKey(cur.subject) === dnKey(cur.issuer) && checkSig(cur, cur) === 'bad' });
+    }
+    for (const { c, sig } of issuers) {
+      if (best && (visited > 300 || performance.now() > stopAt)) { limited = true; return; }
+      walk([...certs, c], [...links, { child: cur, parent: c, sig }]);
+    }
+  };
+  walk([leaf], []);
+  best.limited = limited;
+  return best;
+}
+
+// ---- Limits that a chain must respect ----
+const _extCache = new WeakMap();
+// [{ oid, critical, data }], or null when the extensions cannot be listed
+function extList(c) {
+  if (!_extCache.has(c)) {
+    let list = null;
+    try {
+      const top = derTree(rawBytes(c, true))[0].kids[0].kids;
+      list = top.filter(n => n.cls === 2 && n.tag === 3).flatMap(n => n.kids[0].kids).map(e => ({
+        oid: nodeOid(e.kids[0]), critical: e.kids[1].tag === 1 && !!e.kids[1].body.charCodeAt(0), data: e.kids[e.kids.length - 1].body
+      }));
+    } catch (e) {}
+    _extCache.set(c, list);
   }
-  return path;
+  return _extCache.get(c);
+}
+// Extensions that TLS clients act on, so they may be critical
+const HANDLED_EXTENSIONS = ['2.5.29.15', '2.5.29.17', '2.5.29.19', '2.5.29.30', '2.5.29.31', '2.5.29.32', '2.5.29.33', '2.5.29.36', '2.5.29.37', '2.5.29.54', '2.16.840.1.113730.1.1'];
+const POISON_OID = '1.3.6.1.4.1.11129.2.4.3';
+
+// 'example.com' covers itself and everything below it; '.example.com' only what is below it
+function dnsInside(name, limit) {
+  const n = name.toLowerCase().replace(/\.$/, ''), l = limit.toLowerCase();
+  return !l || n === l || n.endsWith(l.startsWith('.') ? l : '.' + l);
+}
+function ipInside(ip, limit) {
+  const half = limit.length / 2;
+  return ip.length === half && [...ip].every((ch, i) => {
+    const mask = limit.charCodeAt(half + i);
+    return (ch.charCodeAt(0) & mask) === (limit.charCodeAt(i) & mask);
+  });
+}
+// Names in a certificate that a CA's name constraints do not allow
+function nameLimitProblems(data, c) {
+  const limits = { 0: [], 1: [] }, refused = [], unchecked = new Set();
+  for (const g of derTree(data)[0].kids) for (const s of g.kids) limits[g.tag].push(s.kids[0]);
+  const test = (tag, label, inside, touches = inside) => {
+    const allowed = limits[0].filter(n => n.tag === tag);
+    if ((allowed.length && !allowed.some(inside)) || limits[1].some(n => n.tag === tag && touches(n))) refused.push(label);
+  };
+  for (const a of c.getExtension('subjectAltName')?.altNames || []) {
+    if (a.type === 2) {
+      // A wildcard also touches an excluded name that it would cover
+      const base = a.value.startsWith('*.') ? a.value.slice(2) : null;
+      test(2, a.value, n => dnsInside(a.value, n.body), n => dnsInside(a.value, n.body) || (base !== null && dnsInside(n.body.replace(/^\./, ''), base)));
+    } else if (a.type === 7) test(7, a.ip || 'IP address', n => ipInside(a.value, n.body));
+    else if ([...limits[0], ...limits[1]].some(n => n.tag === a.type)) unchecked.add(a.type);
+  }
+  const subject = c.subject.attributes.map(a => `${a.type}=${plainName(attrText(a))}`);
+  if (subject.length) {
+    test(4, dnText(c.subject), n => n.kids[0].kids.flatMap(set => set.kids).every((a, i) => subject[i] === `${nodeOid(a.kids[0])}=${plainName(nodeString(a.kids[1]))}`));
+  }
+  return { refused, unchecked: unchecked.size > 0 };
+}
+// Problems that make clients reject a chain even though every signature is good
+function chainLimits(certs) {
+  const out = [], bold = s => `<strong>${escapeHtml(s)}</strong>`;
+  const add = (severity, title, summary, body) => out.push({ severity, title, summary, body });
+  const leafUse = certs[0].getExtension('extKeyUsage');
+  const forServers = !leafUse || leafUse.serverAuth || leafUse['2.5.29.37.0'];
+  certs.forEach((c, i) => {
+    const root = isSelfSigned(c), name = certName(c), exts = extList(c);
+    if (!exts) {
+      add('warning', 'Extensions not checked', `Extensions of "${name}" not checked`, `The extensions of ${bold(name)} could not be listed, so rules inside them were not checked.`);
+      return;
+    }
+    if (i === 0 || !root) {
+      if (exts.some(e => e.oid === POISON_OID)) {
+        add('critical', 'This is a precertificate', `"${name}" is a precertificate, not for use on a server`,
+          `${bold(name)} is a precertificate. CAs create these only for Certificate Transparency logs, and every client rejects them. Get the final certificate from your CA.`);
+      }
+      const twice = [...new Set(exts.map(e => e.oid).filter((o, n, all) => all.indexOf(o) !== n))];
+      if (twice.length) {
+        add('critical', 'Repeated extension', `"${name}" has the same extension twice`,
+          `${bold(name)} contains ${twice.map(o => escapeHtml(EXT_NAMES[o] || o)).join(', ')} more than once. That is not allowed, and clients reject the certificate. Ask your CA to reissue it.`);
+      }
+      for (const e of exts.filter(e => e.critical && e.oid !== POISON_OID && !HANDLED_EXTENSIONS.includes(e.oid))) {
+        const known = EXT_NAMES[e.oid];
+        add(known ? 'warning' : 'critical', known ? 'Extension wrongly marked critical' : 'Unknown critical extension',
+          known ? `"${name}": ${known} is marked critical` : `"${name}" has an unknown critical extension`,
+          `${bold(name)} has the extension ${bold(known ? `${known} (${e.oid})` : e.oid)} marked as critical. Clients must reject a certificate when they do not support a critical extension${known ? ', and many do not support this one' : ''}. Use it only if every client is known to support it.`);
+      }
+    }
+    if (i === 0) return;
+
+    const limit = c.getExtension('basicConstraints')?.pathLenConstraint;
+    const below = certs.slice(1, i).filter(x => dnKey(x.subject) !== dnKey(x.issuer)).length;
+    if (isCA(c) && limit !== undefined && below > limit) {
+      add('critical', 'Chain is longer than its CA allows', `"${name}" allows fewer CAs below it`,
+        `${bold(name)} allows at most ${limit} CA certificate${limit === 1 ? '' : 's'} below it, but this chain has ${below}. Clients will reject it. The lower CA should not have been issued.`);
+    }
+    const use = c.getExtension('extKeyUsage');
+    if (!root && use && forServers && !use.serverAuth && !use['2.5.29.37.0']) {
+      add('critical', 'CA is not allowed to issue server certificates', `"${name}" may not issue server certificates`,
+        `${bold(name)} is limited to other purposes, such as email or client certificates, so clients reject server certificates issued by it.`);
+    }
+    const names = exts.find(e => e.oid === '2.5.29.30');
+    if (names) {
+      for (const x of certs.slice(0, i)) {
+        let r = { refused: [], unchecked: true };
+        // A CA may be reissued under its own name without meeting its own limits
+        if (x !== certs[0] && dnKey(x.subject) === dnKey(x.issuer)) continue;
+        try { r = nameLimitProblems(names.data, x); } catch (e) {}
+        if (r.refused.length) {
+          add('critical', 'Name not allowed by the CA', `"${name}" may not issue for ${r.refused[0]}`,
+            `${bold(name)} may only issue certificates for certain names. These names in ${bold(certName(x))} are not allowed: ${r.refused.slice(0, 5).map(bold).join(', ')}${r.refused.length > 5 ? '…' : ''}. Clients will reject it.`);
+        }
+        if (r.unchecked) {
+          add('warning', 'Name limits not fully checked', `Name limits of "${name}" not fully checked`,
+            `${bold(name)} limits which names it may issue for, and some of the names in ${bold(certName(x))} are of a type this tool cannot compare.`);
+        }
+      }
+    }
+  });
+  return out;
 }
 
 // The server certificate: the one matching a loaded key, else the one that is not a CA
@@ -5042,8 +5220,17 @@ function readCsr(der, out) {
   try { out.csrs.push(csrFromDer(der)); }
   catch (e) { out.problems.push(readProblem('CSR', der, e)); }
 }
+// The parts of an RSA private key depend on each other, so damage shows
+function rsaKeyIsSound(k) {
+  const [n, e, d, p, q, dP, dQ, qInv] = ['n', 'e', 'd', 'p', 'q', 'dP', 'dQ', 'qInv'].map(x => BigInt('0x' + k[x].toString(16)));
+  return p > 1n && q > 1n && p * q === n && e * d % (p - 1n) === 1n && e * d % (q - 1n) === 1n
+    && dP === d % (p - 1n) && dQ === d % (q - 1n) && qInv * q % p === 1n;
+}
 function addKey(key, der, out) {
-  if (key && key.d && (key.n || key.curve)) out.keys.push(key);
+  let sound = true;
+  try { sound = !key?.n || !key.d || rsaKeyIsSound(key); } catch (e) { sound = false; }
+  if (!sound) out.problems.push('Private key not read. It is damaged: its parts do not fit together. Use a backup copy.');
+  else if (key && key.d && (key.n || key.curve)) out.keys.push(key);
   else out.problems.push(readProblem('Private key', der));
 }
 function readKey(der, out) {
@@ -5056,9 +5243,17 @@ function readKey(der, out) {
 function readEncryptedKey(decrypt, pwd, out) {
   if (!pwd) { out.problems.push('The private key is encrypted. Load it in slot B and enter its passphrase.'); return; }
   let info = null;
-  try { info = decrypt(); } catch (e) {
-    if (/unsupported|iteration|unknown|cannot read password/i.test(e.message || '')) { out.problems.push(readProblem('Encrypted private key', '', e)); return; }
+  for (rawPassword of passwordForms(pwd)) {
+    try { info = decrypt(); } catch (e) {
+      if (/unsupported|iteration|unknown|cannot read password/i.test(e.message || '')) {
+        rawPassword = false;
+        out.problems.push(readProblem('Encrypted private key', '', e));
+        return;
+      }
+    }
+    if (info) break;
   }
+  rawPassword = false;
   if (!info) { out.problems.push('Wrong passphrase for the private key.'); return; }
   const der = info.n ? '' : forge.asn1.toDer(info).getBytes();
   if (info.n) addKey(info, '', out); else readKey(der, out);
@@ -5075,10 +5270,13 @@ function readP7(asn1, der, out) {
 }
 
 function readPfx(asn1, der, pwd, out) {
-  let p12;
-  try { p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, pwd || ''); }
-  catch (e) {
-    const msg = e.message || '';
+  let p12, error;
+  for (rawPassword of passwordForms(pwd)) {
+    try { p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, pwd || ''); break; } catch (e) { error = e; }
+  }
+  rawPassword = false;
+  if (!p12) {
+    const e = error, msg = e.message || '';
     if (/iteration|unsupported/i.test(msg)) out.problems.push(readProblem('PFX/P12', '', e));
     else out.problems.push(pwd ? 'Incorrect password for PFX/P12 file.' : 'This PFX/P12 file needs its password. Load it in slot D and enter the password.');
     return;
@@ -5144,7 +5342,7 @@ function readSlot(s, pwd) {
     else if (type === 'ENCRYPTED PRIVATE KEY') readEncryptedKey(() => forge.pki.decryptPrivateKeyInfo(forge.asn1.fromDer(der), pwd), pwd, out);
     else if (type.endsWith('PRIVATE KEY')) {
       if (type === 'OPENSSH PRIVATE KEY') out.problems.push('This is an SSH key, not a certificate key.');
-      else if (hasEncryptedPem(pem)) readEncryptedKey(() => type.startsWith('EC') ? decryptLegacyPem(pem, pwd) : forge.pki.decryptRsaPrivateKey(pem, pwd), pwd, out);
+      else if (hasEncryptedPem(pem)) readEncryptedKey(() => type.startsWith('EC') ? decryptLegacyPem(pem, pwd) : forge.pki.decryptRsaPrivateKey(pem, utf8(pwd)), pwd, out);
       else readKey(der, out);
     }
     else if (type === 'PKCS7' || type === 'CMS') readDer(der, pwd, out);
@@ -5302,6 +5500,7 @@ function cliFilename(slotKey, fallback) {
 
 // Centralized command catalog. Each command is a function returning a plain command string
 // so we can substitute the actual filename when known.
+const replaces = file => `# Replaces ${file} if it already exists in this folder\n`;
 const CLI_COMMANDS = {
   inspectPem: () => {
     const f = cliFilename('cert', 'cert.pem');
@@ -5342,7 +5541,7 @@ const CLI_COMMANDS = {
   },
   pfxToPemKey: () => {
     const f = cliFilename('bundle', 'bundle.pfx');
-    return `openssl pkcs12 -in ${f} -nocerts -nodes -out key.pem`;
+    return `${replaces('new-key.pem')}openssl pkcs12 -in ${f} -nocerts -nodes -out new-key.pem`;
   },
   pfxToPemChain: () => {
     const f = cliFilename('bundle', 'bundle.pfx');
@@ -5362,26 +5561,26 @@ const CLI_COMMANDS = {
   },
   decryptKey: () => {
     const f = cliFilename('key', 'key-encrypted.pem');
-    return `openssl pkey -in ${f} -out key.pem`;
+    return `openssl pkey -in ${f} -out key-decrypted.pem`;
   },
   generateCsr: () => {
-    return `openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US"`;
+    return `${replaces('new-key.pem')}openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout new-key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US"`;
   },
   generateCsrWithSan: () => {
-    return `openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com,DNS:api.example.com"`;
+    return `${replaces('new-key.pem')}openssl req -new -newkey rsa:2048 -nodes \\\n  -keyout new-key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com,DNS:api.example.com"`;
   },
   generateCsrFromKey: () => {
     const f = cliFilename('key', 'key.pem');
     return `openssl req -new -key ${f} -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
   generateCsrEc: () => {
-    return `openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\\n  -keyout key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
+    return `${replaces('new-key.pem')}openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\\n  -keyout new-key.pem -out request.csr \\\n  -subj "/CN=example.com/O=Your Org/C=US" \\\n  -addext "subjectAltName=DNS:example.com,DNS:www.example.com"`;
   },
   generateSelfSigned: () => {
-    return `openssl req -x509 -newkey rsa:2048 -nodes \\\n  -keyout key.pem -out cert.pem -days 365 \\\n  -subj "/CN=example.com" \\\n  -addext "subjectAltName=DNS:example.com,DNS:localhost,IP:127.0.0.1" \\\n  -addext "basicConstraints=critical,CA:FALSE" \\\n  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \\\n  -addext "extendedKeyUsage=serverAuth"`;
+    return `${replaces('new-key.pem')}openssl req -x509 -newkey rsa:2048 -nodes \\\n  -keyout new-key.pem -out new-cert.pem -days 365 \\\n  -subj "/CN=example.com" \\\n  -addext "subjectAltName=DNS:example.com,DNS:localhost,IP:127.0.0.1" \\\n  -addext "basicConstraints=critical,CA:FALSE" \\\n  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \\\n  -addext "extendedKeyUsage=serverAuth"`;
   },
   generateSelfSignedCA: () => {
-    return `openssl req -x509 -newkey rsa:4096 -nodes \\\n  -keyout ca-key.pem -out ca-cert.pem -days 3650 \\\n  -subj "/CN=Internal Root CA/O=Your Org" \\\n  -addext "basicConstraints=critical,CA:TRUE" \\\n  -addext "keyUsage=critical,keyCertSign,cRLSign"`;
+    return `${replaces('new-ca-key.pem')}openssl req -x509 -newkey rsa:4096 -nodes \\\n  -keyout new-ca-key.pem -out new-ca-cert.pem -days 3650 \\\n  -subj "/CN=Internal Root CA/O=Your Org" \\\n  -addext "basicConstraints=critical,CA:TRUE" \\\n  -addext "keyUsage=critical,keyCertSign,cRLSign"`;
   },
   signCsr: () => {
     const ca = cliFilename('cert', 'ca-cert.pem'), key = cliFilename('key', 'ca-key.pem');
@@ -5523,6 +5722,14 @@ document.addEventListener('click', (e) => {
 });
 
 // ============= SLOT FILE HANDLING =============
+// Files dropped anywhere else are ignored. The browser would open them, showing a private key as text.
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+['dragover', 'drop'].forEach(ev => document.addEventListener(ev, e => {
+  if (!hasFiles(e) || e.defaultPrevented) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'none';
+  if (ev === 'drop') showToast('Drop files onto one of the slots', 'warn');
+}));
 function initSlots() {
   document.querySelectorAll('.slot').forEach(slot => {
     const slotName = slot.dataset.slot;
@@ -5533,23 +5740,17 @@ function initSlots() {
     const pwdInput = slot.querySelector('input[type="password"]');
 
     // Drag & drop
-    ['dragenter', 'dragover'].forEach(ev => {
-      dropZone.addEventListener(ev, e => {
+    // The whole slot takes files, so a near miss cannot open a private key in a browser tab
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(ev => {
+      slot.addEventListener(ev, e => {
+        if (!hasFiles(e)) return;
         e.preventDefault();
-        e.stopPropagation();
-        dropZone.classList.add('drag-over');
-      });
-    });
-    ['dragleave', 'drop'].forEach(ev => {
-      dropZone.addEventListener(ev, e => {
-        e.preventDefault();
-        e.stopPropagation();
-        dropZone.classList.remove('drag-over');
+        dropZone.classList.toggle('drag-over', ev === 'dragenter' || ev === 'dragover');
       });
     });
 
     dropZone.addEventListener('click', e => { if (e.target !== fileInput) fileInput.click(); });
-    dropZone.addEventListener('drop', e => {
+    slot.addEventListener('drop', e => {
       const f = e.dataTransfer.files[0];
       if (f) handleSlotFile(slotName, f);
     });
@@ -6187,6 +6388,8 @@ function renderValidation() {
   const p = state.parsed;
   const now = new Date();
 
+  const openEnd = openChainEnd(p);
+
   // Run comprehensive health checks
   const health = runHealthChecks(p, now);
   p.criticals = health.alerts.filter(a => a.severity === 'critical').map(a => a.summary);
@@ -6202,7 +6405,7 @@ function renderValidation() {
     statusText = health.alerts.find(a => a.severity === 'warning').summary;
   } else if (p.cert) {
     const daysLeft = Math.floor((p.cert.validity.notAfter - now) / 86400000);
-    statusText = `No problems found · expires in ${daysLeft} days`;
+    statusText = `No problems found${openEnd ? ` if "${openEnd}" is a root CA` : ''} · expires in ${daysLeft} days`;
   } else if (p.csr) {
     statusText = 'CSR loaded · awaiting issuance';
     status = 'warn';
@@ -6247,6 +6450,11 @@ function renderValidation() {
   valBody.innerHTML = html;
   wireScenarioTabs(p);
   wireAlertFilters();
+}
+
+// The name of the CA where a loaded chain stops, or ''. Offline, a root and a missing intermediate look the same.
+function openChainEnd(p) {
+  return p.path?.missing && p.path.certs.length > 1 && !p.path.selfSignatureBad ? nameText(p.path.missing) : '';
 }
 
 // ============= HEALTH CHECKS =============
@@ -6337,6 +6545,16 @@ function runHealthChecks(p, now) {
         'A server with this type of key signs every TLS connection, but the Key Usage of this certificate does not include <code>digitalSignature</code>. Clients will reject it.', true);
     }
 
+    if (c.publicKey.n && usage && !usage.digitalSignature) {
+      if (usage.keyEncipherment) {
+        add('warning', 'Key usage does not allow modern TLS', 'Key usage lacks digitalSignature — Chrome refuses it',
+          'The Key Usage of this certificate allows only <code>keyEncipherment</code>, which is for an old way of connecting. TLS 1.3 and the usual TLS 1.2 methods need <code>digitalSignature</code>, so Chrome and some other clients will refuse it. Ask your CA to reissue it with both.');
+      } else {
+        add('critical', 'Key usage does not allow TLS', 'Key usage does not allow use on a server',
+          'The Key Usage of this certificate includes neither <code>digitalSignature</code> nor <code>keyEncipherment</code>, so clients will reject it on a TLS server.', true);
+      }
+    }
+
     // NAMES
     const sanExt = c.getExtension('subjectAltName');
     if (!sanExt?.altNames?.some(a => a.type === 2 || a.type === 7)) {
@@ -6366,11 +6584,16 @@ function runHealthChecks(p, now) {
       const child = certName(l.child), parent = certName(l.parent);
       if (l.sig === 'bad') {
         add('critical', 'INVALID signature', `Signature on "${child}" is not valid`,
-          `${bold(child)} names ${bold(parent)} as its issuer, but the signature <strong>was not made by that certificate's key</strong>. The file is damaged, altered or forged, or the wrong CA certificate is loaded. Do not use it. Get a fresh copy from your CA.`, true);
+          `${bold(child)} names ${bold(parent)} as its issuer, but the signature <strong>was not made by that certificate's key</strong>, or the certificate contradicts itself about how it was signed. The file is damaged, altered or forged, or the wrong CA certificate is loaded. Do not use it. Get a fresh copy from your CA.`, true);
       } else if (l.sig === 'unchecked') {
         add('warning', 'Signature not checked', `Signature on "${child}" not checked`,
           `The signature on ${bold(child)} uses <code>${escapeHtml(sigAlgName(l.child))}</code>, which this tool cannot check.`);
       }
+    }
+    for (const a of chainLimits(p.path.certs)) add(a.severity, a.title, a.summary, a.body, a.severity === 'critical');
+    if (p.path.limited) {
+      add('warning', 'Chain not fully checked', 'Too many possible chains to check',
+        'These files contain more possible chains than this tool will try. Load only the certificates that belong to this server.');
     }
     if (p.path.selfSignatureBad) {
       add('critical', 'INVALID signature', 'Self-signature is not valid',
@@ -6397,7 +6620,8 @@ function runHealthChecks(p, now) {
           `${bold(cname)} is a CA with a P-256 key. Chrome and Apple plan to stop trusting public CAs like this on 15 March 2027. Ask your CA for a newer chain. Your own certificate may keep using P-256.`);
       }
       const ku = c.getExtension('keyUsage');
-      if ((!root && !isCA(c)) || (ku && !ku.keyCertSign)) {
+      // Very old roots have no such extension, which clients accept
+      if ((!isCA(c) && (!root || c.getExtension('basicConstraints'))) || (ku && !ku.keyCertSign)) {
         add('critical', `${role} is not allowed to issue certificates`, `"${cname}" is not a valid CA`,
           `${bold(cname)} is not marked as a CA that may sign certificates, so clients will reject anything issued by it.`, true);
       }
@@ -6424,8 +6648,8 @@ function runHealthChecks(p, now) {
       }
     }
     if (p.extras.length) {
-      add('info', 'Unrelated certificates loaded', `${plural(p.extras.length, 'certificate')} not part of the chain`,
-        `${plural(p.extras.length, 'loaded certificate')} ${p.extras.length > 1 ? 'are' : 'is'} not part of this certificate's chain: ${p.extras.slice(0, 5).map(c => bold(certName(c))).join(', ')}${p.extras.length > 5 ? '…' : ''}. PEM, P7B and PFX exports list them after the chain.`);
+      add('info', 'Certificates not used in this chain', `${plural(p.extras.length, 'certificate')} not used in the chain`,
+        `${plural(p.extras.length, 'loaded certificate')} ${p.extras.length > 1 ? 'are' : 'is'} not used in this certificate's chain: ${p.extras.slice(0, 5).map(c => bold(certName(c))).join(', ')}${p.extras.length > 5 ? '…' : ''}. PEM, P7B and PFX exports list them after the chain.`);
     }
     if (p.path.certs.length > 1 && p.path.complete) {
       add('info', 'Root CA in deployment bundle', 'Root CA included — typically unnecessary',
@@ -6552,6 +6776,7 @@ function buildAdvisorSection(p) {
   has.criticals = p.criticals;
   has.warnings = p.warnings;
   has.keyMatches = !!p.key && [p.cert, p.csr].some(x => x && keysMatch(x.publicKey, p.key));
+  has.openEnd = openChainEnd(p);
   has.chainOk = !!p.path && p.path.links.every(l => l.sig === 'ok');
 
   // Build "what you have" tags
@@ -6629,6 +6854,13 @@ function buildAdvisorSection(p) {
         icon: '⛓',
         title: 'Intermediate CA certificate(s)',
         desc: 'Most browsers and clients require the full chain to verify trust. Without intermediates, mobile devices and older clients will show certificate errors. Download the intermediate bundle from your CA (often called <code>chain.pem</code>, <code>ca-bundle.crt</code>, or <code>intermediate.crt</code>) and add it to <strong>Slot C · Intermediate Chain</strong>.'
+      });
+    } else if (has.chainOk && has.openEnd) {
+      reqs.push({
+        level: 'suggested',
+        icon: '⛓',
+        title: `${has.intermediates} intermediate${has.intermediates > 1 ? 's' : ''} included`,
+        desc: `Each signature in the loaded chain was checked. The chain ends at <strong>${escapeHtml(has.openEnd)}</strong>, which is not loaded. If that is a root CA, the chain is complete. If it is another intermediate, add it to <strong>Slot C</strong>, or clients will not connect.`
       });
     } else if (has.chainOk) {
       reqs.push({
@@ -6732,6 +6964,7 @@ function buildScenarios(has) {
     if (has.criticals.length) return box('err', `✗ <strong>Do not deploy this.</strong> ${list(has.criticals)}.`);
     if (!ok) return box('warn', missing);
     if (has.warnings.length) return box('warn', `⚠ Check before deploying: ${list(has.warnings)}.`);
+    if (has.openEnd) ready += ` <strong>Only if ${escapeHtml(has.openEnd)} is a root CA.</strong> If it is another intermediate, add it to Slot C first.`;
     return box('ok', `✓ ${ready} <span style="color:var(--ink-dim)">Public trust and revocation cannot be checked offline.</span>`);
   };
   // Different scenarios with their requirements
@@ -7257,7 +7490,7 @@ function buildChainSection(chain, p) {
   return `
     <div class="val-section" style="grid-column:1/-1">
       <div class="sec-head"><h3>${p.path ? 'Certificate Chain' : 'Certificates'} (${chain.length})</h3>${cliChip('verifyChain', 'CLI')}</div>
-      ${chain.slice(0, 200).map((c, i) => `<div class="val-row"><span class="k">#${i}${p.path && i >= inPath ? ' (unrelated)' : ''}</span><span class="v">${escapeHtml(certName(c))} <span style="color:var(--ink-faint)">← issued by</span> ${escapeHtml(nameText(c.issuer))}</span></div>`).join('')}
+      ${chain.slice(0, 200).map((c, i) => `<div class="val-row"><span class="k">#${i}${p.path && i >= inPath ? ' (not in chain)' : ''}</span><span class="v">${escapeHtml(certName(c))} <span style="color:var(--ink-faint)">← issued by</span> ${escapeHtml(nameText(c.issuer))}</span></div>`).join('')}
       ${chain.length > 200 ? `<div class="val-row"><span class="k">…</span><span class="v">${chain.length - 200} more</span></div>` : ''}
     </div>
   `;
