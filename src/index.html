@@ -2980,6 +2980,7 @@
         <div class="pwd-group" id="export-pwd-group">
           <label id="export-pwd-label" for="export-pwd">Export password</label>
           <input type="password" class="pwd-input" id="export-pwd" placeholder="set a passphrase…" autocomplete="off">
+          <label id="export-old-row" class="key-note" style="display:flex;gap:8px;align-items:center;margin-top:8px;text-transform:none;letter-spacing:0"><input type="checkbox" id="export-old"> Weaker encryption, for older software such as Windows Server 2016</label>
         </div>
 
         <div style="margin-top: 20px; display: flex; flex-direction: column; gap: 10px;">
@@ -3976,13 +3977,92 @@ const utf8 = s => rawPassword ? s : forge.util.encodeUtf8(s || '');
 const forgePbes2 = forge.pki.pbe.getCipherForPBES2;
 forge.pki.pbe.getCipherForPBES2 = (oid, params, password) => forgePbes2(oid, params, utf8(password));
 
-function keyToPem(key, password) {
-  if (password) password = utf8(password);
-  if (key.n) return password ? forge.pki.encryptRsaPrivateKey(key, password) : forge.pki.privateKeyToPem(key);
-  const info = ecPrivateKeyInfo(key);
-  return password
-    ? forge.pki.encryptedPrivateKeyToPem(forge.pki.encryptPrivateKeyInfo(info, password, { algorithm: 'aes256', count: 10000, saltSize: 16, prfAlgorithm: 'sha256' }))
-    : forge.pki.privateKeyInfoToPem(info);
+// Password rounds make guessing slow, and they would freeze the page too. Anything beyond a
+// quick check is handed to the browser's own crypto, and the files are then read again.
+const QUICK_ROUNDS = 20000, MAX_ROUNDS = 2e7, MAX_PFX_ROUNDS = 2e6;
+const HASH_NAME = { sha1: 'SHA-1', sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
+const slow = { keys: new Map(), waiting: new Map(), total: 0, quick: 0, pfx: 0 };
+function startReading(again) {
+  slow.waiting.clear();
+  slow.quick = slow.pfx = 0;
+  if (!again) { slow.total = 0; slow.keys.clear(); }
+}
+const forgePbkdf2 = forge.pkcs5.pbkdf2;
+forge.pkcs5.pbkdf2 = (password, salt, count, size, md) => {
+  const hash = typeof md === 'string' ? md : md?.algorithm || 'sha1';
+  const id = JSON.stringify([password, salt, count, size, hash]);
+  if (slow.keys.has(id)) {
+    if (slow.keys.get(id) === null) throw new Error('unsupported');
+    return slow.keys.get(id);
+  }
+  if ((slow.total += count) > MAX_ROUNDS) throw new Error('iteration limit');
+  if (count <= QUICK_ROUNDS && (slow.quick += count) <= 5 * QUICK_ROUNDS) return forgePbkdf2(password, salt, count, size, md);
+  if (!crypto.subtle || !HASH_NAME[hash]) {
+    if (count > 5 * QUICK_ROUNDS) throw new Error('iteration limit');
+    return forgePbkdf2(password, salt, count, size, md);
+  }
+  slow.waiting.set(id, [password, salt, count, size, hash]);
+  throw new Error('waiting for the browser');
+};
+async function browserPbkdf2(password, salt, count, size, hash) {
+  const bytes = s => Uint8Array.from(s, c => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey('raw', bytes(password), 'PBKDF2', false, ['deriveBits']);
+  return uint8ToBinaryString(new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: bytes(salt), iterations: count, hash: HASH_NAME[hash] }, base, size * 8)));
+}
+async function finishWaiting() {
+  await Promise.all([...slow.waiting].map(async ([id, work]) => {
+    slow.keys.set(id, await browserPbkdf2(...work).catch(() => null));
+  }));
+}
+// PFX files have a method of their own that browsers do not offer, so only its total is limited
+const pfxKey = forge.pbe.generatePkcs12Key;
+forge.pbe.generatePkcs12Key = forge.pkcs12.generateKey = (password, salt, id, count, size, md) => {
+  if ((slow.pfx += count) > MAX_PFX_ROUNDS) throw new Error('iteration limit');
+  return pfxKey(password, salt, id, count, size, md);
+};
+
+// ---- Encrypted exports: AES-256, with a key made from the password by PBKDF2 ----
+async function makeExportKey(password) {
+  const salt = forge.random.getBytesSync(16), count = crypto.subtle ? 600000 : QUICK_ROUNDS;
+  const key = await (crypto.subtle ? browserPbkdf2(utf8(password), salt, count, 32, 'sha256')
+    : forgePbkdf2(utf8(password), salt, count, 32, forge.md.sha256.create()));
+  return { password, salt, count, key };
+}
+const oidNode = oid => der(AT.OID, A.oidToDer(oid).getBytes());
+const intNode = n => der(AT.INTEGER, A.integerToDer(n).getBytes());
+function encryptKeyInfo(info, k) {
+  const iv = forge.random.getBytesSync(16), c = forge.cipher.createCipher('AES-CBC', k.key);
+  c.start({ iv });
+  c.update(forge.util.createBuffer(A.toDer(info).getBytes()));
+  c.finish();
+  const kdf = [oidNode('1.2.840.113549.1.5.12'), der(AT.SEQUENCE, [
+    der(AT.OCTETSTRING, k.salt), intNode(k.count), der(AT.SEQUENCE, [oidNode('1.2.840.113549.2.9'), der(AT.NULL, '')])])];
+  return der(AT.SEQUENCE, [
+    der(AT.SEQUENCE, [oidNode('1.2.840.113549.1.5.13'), der(AT.SEQUENCE, [
+      der(AT.SEQUENCE, kdf), der(AT.SEQUENCE, [oidNode('2.16.840.1.101.3.4.1.42'), der(AT.OCTETSTRING, iv)])])]),
+    der(AT.OCTETSTRING, c.output.getBytes())]);
+}
+function makePfx(key, chain, k) {
+  const forgeEncrypt = forge.pki.encryptPrivateKeyInfo;
+  let pfx;
+  forge.pki.encryptPrivateKeyInfo = info => encryptKeyInfo(info, k);
+  try { pfx = forge.pkcs12.toPkcs12Asn1(key, chain, k.password, { useMac: false }); }
+  finally { forge.pki.encryptPrivateKeyInfo = forgeEncrypt; }
+  // forge can only add a SHA-1 integrity check, so this adds a SHA-256 one
+  const salt = forge.random.getBytesSync(16), count = 100000, mac = forge.hmac.create();
+  mac.start(forge.md.sha256.create(), pfxKey(k.password, forge.util.createBuffer(salt), 3, count, 32, forge.md.sha256.create()));
+  mac.update(pfx.value[1].value[1].value[0].value);
+  pfx.value.push(der(AT.SEQUENCE, [
+    der(AT.SEQUENCE, [der(AT.SEQUENCE, [oidNode('2.16.840.1.101.3.4.2.1'), der(AT.NULL, '')]), der(AT.OCTETSTRING, mac.digest().getBytes())]),
+    der(AT.OCTETSTRING, salt), intNode(count)]));
+  return pfx;
+}
+
+function keyToPem(key, exportKey) {
+  if (key.n && !exportKey) return forge.pki.privateKeyToPem(key);
+  const info = key.n ? forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(key)) : ecPrivateKeyInfo(key);
+  return exportKey ? forge.pki.encryptedPrivateKeyToPem(encryptKeyInfo(info, exportKey)) : forge.pki.privateKeyInfoToPem(info);
 }
 // "Proc-Type: 4,ENCRYPTED" form of an EC key
 function decryptLegacyPem(pem, password) {
@@ -4125,6 +4205,8 @@ async function signObject(obj, keys, isCert, raw) {
 
 // ============= SAFE HELPERS =============
 const MAX_INPUT_BYTES = 4 * 1048576;
+const MAX_ITEM_BYTES = 256 * 1024; // one certificate, key or CSR; real ones are far smaller
+const MAX_CERTS = 2000;            // in one file
 const SLOT_LETTER = { cert: 'A', key: 'B', intermediates: 'C', bundle: 'D' };
 const slotTickets = {};
 
@@ -4144,6 +4226,7 @@ function slotHasContent(name) {
 
 // Results belong to the files they came from: drop them as soon as an input changes
 function invalidateResults() {
+  parseRun++;
   const had = !!state.parsed;
   state.parsed = null;
   updateCsrKeyNote();
@@ -4170,7 +4253,7 @@ function invalidateResults() {
 }
 
 function hasEncryptedPem(text) {
-  return /-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type:[^\n]*ENCRYPTED/.test(text || '');
+  return /-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type:[^\n]{0,40}ENCRYPTED/.test(text || '');
 }
 
 function updatePasswordField(name) {
@@ -4256,9 +4339,23 @@ function contradictory(obj) {
   const inner = v[0].value[v[0].value[0].tagClass === A.Class.CONTEXT_SPECIFIC ? 2 : 1];
   return A.toDer(inner).getBytes() !== A.toDer(v[1]).getBytes();
 }
+// The browser's own big numbers check large RSA keys much faster. Only public values pass through here
+const BigInteger = forge.jsbn.BigInteger, forgeModPow = BigInteger.prototype.modPow;
+BigInteger.prototype.modPow = function (e, m) {
+  if (e.signum() <= 0 || e.bitLength() > 64) return forgeModPow.call(this, e, m);
+  const n = BigInt('0x' + m.toString(16));
+  let base = BigInt('0x' + this.mod(m).toString(16)), exp = BigInt('0x' + e.toString(16)), out = 1n;
+  for (; exp; exp >>= 1n) {
+    if (exp & 1n) out = out * base % n;
+    base = base * base % n;
+  }
+  return new BigInteger(out.toString(16), 16);
+};
 // Checks the signature directly. forge's own check always uses SHA-256 for PSS, and refuses
 // an issuer whose name is the same but stored as another text type.
 function rsaVerify(key, obj) {
+  // The same limits as OpenSSL. Larger numbers only waste time
+  if (key.n.bitLength() > 16384 || key.e.bitLength() > 64) throw new Error('unsupported key size');
   const [body, , sig] = signedAsn1(obj).value, name = sigAlgName(obj);
   const md = oid => {
     const hash = forge.pki.oids[oid];
@@ -4492,16 +4589,21 @@ function chainLimits(certs) {
 }
 
 // The server certificate: the one matching a loaded key, else the one that is not a CA
+function sanKey(c) { return (c.getExtension('subjectAltName')?.altNames || []).map(a => `${a.type}:${a.value}`.toLowerCase()).sort().join(); }
 function chooseLeaf(got, all, keys, slotErrors) {
+  // A renewed certificate can share its key with the old one: take a valid one, then the newest
+  const now = new Date(), valid = c => now >= c.validity.notBefore && now <= c.validity.notAfter;
+  const best = certs => certs.reduce((a, b) => valid(a) !== valid(b) ? (valid(b) ? b : a) : b.validity.notBefore > a.validity.notBefore ? b : a);
   const issuedOther = c => all.some(o => !sameCert(o, c) && dnKey(o.issuer) === dnKey(c.subject));
   // If slot A or D could not be read, never present something from the chain slot as "your certificate"
   const order = slotErrors.cert || slotErrors.bundle ? ['cert', 'bundle', 'key'] : ['cert', 'bundle', 'key', 'intermediates'];
   for (const name of order) {
     const certs = got[name].certs;
-    const match = certs.find(c => keys.some(k => keysMatch(c.publicKey, k)));
-    if (match) return match;
-    const end = certs.find(c => !isCA(c) && !issuedOther(c));
-    if (end) return end;
+    const match = certs.filter(c => keys.some(k => keysMatch(c.publicKey, k)));
+    if (match.length) return best(match);
+    const ends = certs.filter(c => !isCA(c) && !issuedOther(c));
+    // Without a key, only versions of the first certificate compete, not certificates for other names
+    if (ends.length) return best(ends.filter(c => dnKey(c.subject) === dnKey(ends[0].subject) && sanKey(c) === sanKey(ends[0])));
     // A lone CA certificate placed in slot A or D is shown, and flagged as a CA
     if (name !== 'intermediates' && certs.length === 1 && !slotErrors[name] && !issuedOther(certs[0])) return certs[0];
   }
@@ -4546,13 +4648,24 @@ function pemBody(pem) {
   return atob(b64);
 }
 
+function tooBig(what, der, out) {
+  if (der.length > MAX_ITEM_BYTES) out.problems.push(`${what} not read. It is larger than ${MAX_ITEM_BYTES / 1024} KB, which no real one is.`);
+  return der.length > MAX_ITEM_BYTES;
+}
 function readCert(der, out, loose = false) {
+  if (out.certs.length >= MAX_CERTS) {
+    const note = `Only the first ${MAX_CERTS} certificates were read.`;
+    if (!out.problems.includes(note)) out.problems.push(note);
+    return;
+  }
+  if (tooBig('Certificate', der, out)) return;
   try {
     const cert = certFromDer(der, loose ? { parseAllBytes: false } : undefined);
     if (!isCertInChain(out.certs, cert)) out.certs.push(cert);
   } catch (e) { out.problems.push(readProblem('Certificate', der, e)); }
 }
 function readCsr(der, out) {
+  if (tooBig('CSR', der, out)) return;
   try { out.csrs.push(csrFromDer(der)); }
   catch (e) { out.problems.push(readProblem('CSR', der, e)); }
 }
@@ -4570,6 +4683,7 @@ function addKey(key, der, out) {
   else out.problems.push(readProblem('Private key', der));
 }
 function readKey(der, out) {
+  if (tooBig('Private key', der, out)) return;
   try {
     const asn1 = forge.asn1.fromDer(der);
     addKey(readEcPrivateKey(asn1) || forge.pki.privateKeyFromAsn1(asn1), der, out);
@@ -5130,7 +5244,9 @@ async function handleSlotFile(slotName, file) {
   s.file = file;
   s.data = arr;
   s.text = bytesToText(arr) ?? '';
-  pasteArea.value = s.text || `[binary file: ${file.name}  ·  ${arr.length} bytes]`;
+  // Showing a huge file would freeze the page. It is still read in full
+  pasteArea.value = s.text.length > 512 * 1024 ? `[large file, not shown: ${file.name}  ·  ${arr.length} bytes]`
+    : s.text || `[binary file: ${file.name}  ·  ${arr.length} bytes]`;
 
   invalidateResults();
   updatePasswordField(slotName);
@@ -5210,8 +5326,10 @@ function getSlotPassword(slotName) {
   return pwd?.value || '';
 }
 
-function parseInput() {
+let parseRun = 0;
+function parseInput(again) {
   invalidateResults();
+  startReading(again === true);
   const names = ['cert', 'bundle', 'key', 'intermediates'];
   names.forEach(updateSlotStatus);
 
@@ -5229,6 +5347,13 @@ function parseInput() {
       got[name] = slotHasContent(name) ? readSlot(state.slots[name], getSlotPassword(name)) : emptyRead();
       if (got[name].problems.length) slotErrors[name] = got[name].problems;
     }
+    if (slow.waiting.size) {
+      const run = parseRun;
+      showToast('Working on the password. This can take a few seconds.');
+      finishWaiting().then(() => { if (run === parseRun) parseInput(true); });
+      return;
+    }
+    slow.keys.clear();
 
     for (const name of Object.keys(slotErrors)) {
       document.querySelector(`.slot[data-slot="${name}"]`)?.classList.add('error');
@@ -6896,6 +7021,8 @@ document.querySelectorAll('.fmt-btn').forEach(btn => {
     previewBtn.disabled = false;
     document.getElementById('copy-output-btn').disabled = false;
     exportPwd.value = '';
+    $('export-old').checked = false;
+    $('export-old-row').style.display = state.selectedFormat === 'pfx' ? 'flex' : 'none';
     exportPwdGroup.classList.toggle('show', ['pfx', 'key'].includes(state.selectedFormat));
     $('export-pwd-label').textContent = state.selectedFormat === 'key'
       ? 'Encrypt the key with a password (blank = unencrypted)' : 'Export password';
@@ -6962,12 +7089,25 @@ convertBtn.addEventListener('click', () => doConvert(false));
 previewBtn.addEventListener('click', () => doConvert(true));
 document.getElementById('copy-output-btn').addEventListener('click', () => doConvert('copy'));
 
+let exportKey = null;
 function doConvert(previewOnly) {
   if (!state.selectedFormat || !state.parsed) return;
   const p = state.parsed;
   const f = state.selectedFormat;
   const baseName = p.baseName;
-  const pwd = exportPwd.value;
+  const pwd = exportPwd.value, oldPfx = f === 'pfx' && $('export-old').checked;
+  // Preparing the password happens in the background, then the export starts again
+  if (pwd && ['pfx', 'key'].includes(f) && !oldPfx && exportKey?.password !== pwd) {
+    makeExportKey(pwd).then(k => {
+      // Stop if anything changed meanwhile, so a key is never saved without its password
+      if (state.parsed !== p || state.selectedFormat !== f || exportPwd.value !== pwd) return showToast('Export stopped, because something changed. Try again.', 'warn');
+      exportKey = k;
+      doConvert(previewOnly);
+    }, e => showToast(`Export failed: ${e.message}`, 'err'));
+    return;
+  }
+  const secret = exportKey;
+  exportKey = null;
   const toBytes = asn1 => {
     const der = forge.asn1.toDer(asn1).getBytes();
     const out = new Uint8Array(der.length);
@@ -7000,7 +7140,8 @@ function doConvert(previewOnly) {
       }
       if (!previewOnly && !p.key && !confirm('No private key is loaded. A PFX without its key cannot be used on a server.\n\nExport it anyway?')) return;
       if (!previewOnly && p.key && !pwd && !confirm('No password is set. Anyone who gets this PFX file can use your private key.\n\nExport it anyway?')) return;
-      output = toBytes(forge.pkcs12.toPkcs12Asn1(p.key || null, p.chain, pwd, { algorithm: '3des' }));
+      output = toBytes(pwd && !oldPfx ? makePfx(p.key || null, p.chain, secret)
+        : forge.pkcs12.toPkcs12Asn1(p.key || null, p.chain, pwd, { algorithm: '3des' }));
       filename = `${baseName}.pfx`;
       isBinary = true;
       detail = !p.key ? ' (no private key)' : pwd ? ' (password-protected)' : ' (NO password)';
@@ -7013,7 +7154,7 @@ function doConvert(previewOnly) {
     }
     else if (f === 'key') {
       if (!p.key) throw new Error('No private key available');
-      output = keyToPem(p.key, pwd);
+      output = keyToPem(p.key, pwd ? secret : null);
       filename = `${baseName}.key`;
       detail = pwd ? ' (encrypted)' : ' (UNENCRYPTED private key)';
     }
@@ -7587,7 +7728,16 @@ function addListFiles(files) {
         const data = new Uint8Array(await file.arrayBuffer());
         if (run !== certList.run) return;
         const text = bytesToText(data);
-        const got = readSlot(text === null ? { text: '', data } : { text, data: null }, pwd);
+        let got;
+        startReading(false);
+        for (;;) {
+          got = readSlot(text === null ? { text: '', data } : { text, data: null }, pwd);
+          if (!slow.waiting.size) break;
+          await finishWaiting();
+          if (run !== certList.run) return;
+          startReading(true);
+        }
+        slow.keys.clear();
         for (const c of got.certs) if (!addToList(c, file.name)) full = true;
         got.problems.forEach(problem);
         if (!got.certs.length && !got.problems.length) problem('No certificate in this file.');
@@ -8034,7 +8184,8 @@ async function loadCompareFile(file) {
 
 $('compare-btn').addEventListener('click', compareCerts);
 
-function compareCerts() {
+function compareCerts(again) {
+  startReading(again === true);
   const result = $('compare-result');
   if (!state.parsed || !state.parsed.cert) {
     result.innerHTML = `<div class="result-banner err"><div class="result-banner-title">No first certificate</div><div class="result-banner-body">Load and parse a certificate above (Slot A) first.</div></div>`;
@@ -8049,6 +8200,11 @@ function compareCerts() {
     if (!text) throw new Error('Drop or paste a certificate in the area above');
     const binary = text.startsWith('[binary') && compareState._rawBinary;
     const got = readSlot(binary ? { text: '', data: compareState._rawBinary } : { text, data: null }, '');
+    if (slow.waiting.size) {
+      finishWaiting().then(() => { if (comparePaste.value.trim() === text) compareCerts(true); });
+      return;
+    }
+    slow.keys.clear();
     cert2 = got.certs.find(c => !isCA(c)) || got.certs[0];
     if (!cert2) throw new Error(got.problems[0] || 'No certificate found');
   } catch (err) {
