@@ -592,6 +592,8 @@
   .prefill-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 16px; }
   .prefill-row .btn { width: auto; }
   .prefill-row .key-note { flex: 1 1 240px; overflow-wrap: anywhere; }
+  .reminder { margin-top: 12px; }
+  .reminder .btn { width: auto; margin-bottom: 8px; }
   .list-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
   .list-bar .btn { width: auto; }
   .list-bar .tool-input { flex: 1 1 240px; width: auto; }
@@ -2643,7 +2645,7 @@
     * { transition: none !important; }
     body::before, body::after, body.theme-dark::before, body.theme-dark::after { display: none; }
     header, footer, .intro, .main, .tools-section, .sticky-overview, .toast, .modal-backdrop, .tip-bubble,
-    .val-head-actions, .hover-help, .cli-chip, .cli-block, .scenarios { display: none !important; }
+    .val-head-actions, .reminder, .hover-help, .cli-chip, .cli-block, .scenarios { display: none !important; }
 
     .wrap { max-width: none; padding: 0; }
     .validation { display: block; margin: 0; border: none; border-radius: 0; box-shadow: none; overflow: visible; }
@@ -2716,7 +2718,7 @@
           </svg>
         </button>
       </div>
-      <div>v1.0 / browser-native</div>
+      <div>v2.0 / browser-native</div>
       <div class="privacy"><span class="pulse"></span>Zero upload · 100% local</div>
     </div>
   </header>
@@ -3302,7 +3304,9 @@
         <div class="list-bar">
           <input type="search" id="list-filter" class="tool-input" aria-label="Filter the list" placeholder="Filter by name, issuer or file">
           <button class="btn" id="list-csv">Download CSV</button>
+          <button class="btn btn-ghost" id="list-ics" aria-describedby="list-ics-note">Download reminders</button>
         </div>
+        <p class="key-note" id="list-ics-note" style="margin-bottom: 12px;">Reminders are a calendar file (.ics) with a renewal date and an expiry date for each certificate shown that has not expired.</p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Certificate list">
           <table class="compare-table list-table">
             <thead><tr id="list-head"></tr></thead>
@@ -6467,6 +6471,7 @@ function buildCertSection(cert, chain) {
       <div class="val-row"><span class="k">Not After</span><span class="v">${cert.validity.notAfter.toISOString()}</span></div>
       <div class="val-row"><span class="k">Serial</span><span class="v">${escapeHtml(cert.serialNumber)}</span></div>
       <div class="val-row"><span class="k">Version</span><span class="v">v${cert.version + 1}</span></div>
+      ${reminderHtml(cert)}
     </div>
     <div class="val-section">
       <div class="sec-head"><h3>Crypto</h3><button type="button" class="hover-help" data-tip="The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.)." aria-label="Help: The cryptographic parameters of this cert: which algorithm and key size protect it, and what the cert is allowed to be used for (TLS server, code signing, email, etc.).">?</button></div>
@@ -7317,6 +7322,9 @@ function renderList() {
     : `${total} certificate${total === 1 ? '' : 's'}: ${expired} expired, ${due} due for renewal.${rows.length === total ? '' : ` Showing ${rows.length}.`}`;
   $('list-csv').textContent = `Download CSV (${rows.length})`;
   $('list-csv').disabled = !rows.length;
+  const ahead = rows.filter(r => reminderDays(r, now)).length;
+  $('list-ics').textContent = `Download reminders (${ahead})`;
+  $('list-ics').disabled = !ahead;
   $('list-head').innerHTML = LIST_COLUMNS.map(([id, label]) => {
     const on = certList.sort === id;
     return `<th scope="col"${on ? ` aria-sort="${certList.down ? 'descending' : 'ascending'}"` : ''}><button type="button" data-sort="${id}">${label}${on ? `<span aria-hidden="true"> ${certList.down ? '↓' : '↑'}</span>` : ''}</button></th>`;
@@ -7334,6 +7342,68 @@ function renderList() {
     </tr>`;
   }).join('') || `<tr><td colspan="${LIST_COLUMNS.length}">Nothing matches the filter.</td></tr>`;
 }
+// ============= RENEWAL REMINDER =============
+// Calendar days, in the user's own time zone, for a row of listRow(). null when there is nothing to remind about
+function reminderDays(r, now = new Date()) {
+  if (now > r.notAfter || r.notAfter.getFullYear() >= 9999) return null; // year 9999 means "no expiry date"
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const next = d => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  const life = (r.notAfter - r.notBefore) / 86400000;
+  const expires = day(r.notAfter);
+  // The day the main check starts to say "Renewal due", or tomorrow if that has passed
+  let renew = day(new Date(r.notAfter.getTime() - Math.min(30, life / 3) * 86400000));
+  if (renew <= day(now)) renew = next(now);
+  return { renew: renew < expires ? renew : null, expires, next };
+}
+function localDay(d) { return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); }
+function icsText(s) {
+  return String(s).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').replace(/[\\;,]/g, '\\$&').replace(/\n/g, '\\n');
+}
+// Lines may hold 75 bytes; longer ones continue after a line break and a space
+function icsFold(line) {
+  const size = c => new TextEncoder().encode(c).length;
+  let out = '', used = 0;
+  for (const c of line) {
+    if (used + size(c) > 75) { out += '\r\n '; used = 1; }
+    out += c;
+    used += size(c);
+  }
+  return out;
+}
+function makeIcs(rows, now = new Date()) {
+  const stamp = now.toISOString().replace(/[-:]|\.\d+/g, ''), date = d => localDay(d).replace(/-/g, '');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', "PRODID:-//Bill's SSL Tool//Renewal reminder//EN", 'CALSCALE:GREGORIAN'];
+  for (const r of rows) {
+    const days = reminderDays(r, now);
+    if (!days) continue;
+    const names = r.san.length > 20 ? [...r.san.slice(0, 20), `and ${r.san.length - 20} more`] : r.san;
+    const about = [`Expires: ${r.notAfter.toISOString().slice(0, 16).replace('T', ' ')} UTC`, names.length && `Names: ${names.join(', ')}`,
+      `Issuer: ${r.issuer}`, `Serial: ${r.serial}`, 'If you have already renewed it, delete this reminder.'].filter(Boolean).join('\n');
+    const event = (kind, title, on, trigger) => lines.push('BEGIN:VEVENT', `UID:${r.id.slice(0, 40)}-${kind}@bills-ssl-tool`, `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${date(on)}`, `DTEND;VALUE=DATE:${date(days.next(on))}`, `SUMMARY:${icsText(title)}`, `DESCRIPTION:${icsText(about)}`, 'TRANSP:TRANSPARENT',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsText(title)}`, `TRIGGER:${trigger}`, 'END:VALARM', 'END:VEVENT');
+    if (days.renew) event('renew', `Renew certificate: ${r.name}`, days.renew, 'PT9H'); // 9:00 that day
+    event('expires', `Certificate expires: ${r.name}`, days.expires, '-PT15H'); // 9:00 the day before
+  }
+  return [...lines, 'END:VCALENDAR'].map(l => icsFold(l) + '\r\n').join('');
+}
+function reminderHtml(cert) {
+  const days = reminderDays(listRow(cert));
+  if (!days) return '';
+  return `<div class="reminder"><button type="button" class="btn btn-ghost" id="ics-btn" aria-describedby="ics-note">Download renewal reminder</button>
+    <p class="key-note" id="ics-note">A calendar file (.ics) with ${days.renew ? `a day to renew, ${localDay(days.renew)}, and ` : ''}the expiry date, ${localDay(days.expires)}.</p></div>`;
+}
+function downloadIcs(name, rows) {
+  downloadFile(name, makeIcs(rows), 'text/calendar;charset=utf-8');
+  showToast('Downloaded. Open the file to add it to your calendar.');
+}
+valBody.addEventListener('click', e => {
+  if (!e.target.closest('#ics-btn') || !state.parsed?.cert) return;
+  const row = listRow(state.parsed.cert);
+  downloadIcs(`renew-${safeFileName(row.name)}.ics`, [row]);
+});
+$('list-ics').addEventListener('click', () => downloadIcs('certificate-renewals.ics', shownRows()));
+
 // Names in a certificate can be anything, so stop a spreadsheet from running one as a formula
 function csvCell(v) {
   if (typeof v === 'number') return String(v);
